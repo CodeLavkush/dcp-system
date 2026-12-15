@@ -1,0 +1,27 @@
+# Build outputs & caches
+dist/
+build/
+.next/
+.nuxt/
+out/
+coverage/
+.cache/
+
+# Dependencies & lockfiles
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Minified & generated files
+*.min.js
+*.min.css
+*.svg
+*.snap
+
+# Logs & OS files
+*.log
+.DS_Store
+
+# Documentation & templates (optional)
+CHANGELOG.md
