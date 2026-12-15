@@ -1,0 +1,16 @@
+# Build outputs
+build/
+dist/
+.next/
+out/
+
+# Dependencies & lockfiles
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Test coverage & generated files
+coverage/
+*.min.js
+src/generated/
