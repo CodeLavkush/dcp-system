@@ -1,0 +1,126 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum BUILDING_TYPE {
+  OLD
+  NEW
+}
+
+enum COURSE {
+  BBI
+  BMS
+  BBA
+  BSCI
+  BSCIIT
+  BSCIDS
+  BCOM
+  OTHER
+}
+
+enum DEPARTMENTS {
+  COMMERCE
+  OTHER
+  SCIENCE
+}
+
+enum ISSUE_STATUS {
+  RESOLVED
+  REJECTED
+  REVIEW
+}
+
+enum ROLE {
+  CLEANER
+  TECHNICIAN
+  PLUMBER
+  ELECTRICIAN
+  OTHER
+}
+
+enum ROOM_TYPES {
+  CLASSROOM
+  LAB
+  STAFFROOM
+  OFFICE
+}
+
+model Admin {
+  id                String             @id @default(uuid()) @db.Uuid
+  secret_code       String             @unique @db.VarChar(500)
+  escalation_config Escalation_config?
+  rooms             Room[]
+  workers           Worker[]
+}
+
+model Student {
+  id         String       @id @default(uuid()) @db.Uuid
+  first_name String       @db.VarChar(120)
+  last_name  String       @db.VarChar(120)
+  email      String       @unique @db.VarChar(120)
+  password   String       @db.VarChar(255)
+  roll_no    Int?         @default(0)
+  department DEPARTMENTS?
+  course     COURSE?
+  issues     Issue[]
+}
+
+model Room {
+  id            String         @id @default(uuid()) @db.Uuid
+  // PostgreSQL cannot enforce foreign keys on uuid[] elements; Room <-> Worker links are validated in application code.
+  worker_id     String[]       @default([]) @db.Uuid
+  admin_id      String         @db.Uuid
+  room_no       Int?
+  room_type     ROOM_TYPES
+  floor_no      Int
+  building_type BUILDING_TYPE?
+  admin         Admin          @relation(fields: [admin_id], references: [id])
+  issues        Issue[]
+
+  @@index([admin_id])
+}
+
+model Escalation_config {
+  id             String  @id @default(uuid()) @db.Uuid
+  admin_id       String  @unique @db.Uuid
+  top_level      String  @db.VarChar(120)
+  middle_level   String  @db.VarChar(120)
+  issue_duration BigInt?
+  admin          Admin   @relation(fields: [admin_id], references: [id], onDelete: Cascade)
+}
+
+model Worker {
+  id         String  @id @default(uuid()) @db.Uuid
+  admin_id   String  @db.Uuid
+  first_name String  @db.VarChar(120)
+  last_name  String  @db.VarChar(120)
+  email      String  @unique @db.VarChar(120)
+  password   String  @db.VarChar(120)
+  role       String? @db.VarChar(120)
+  admin      Admin   @relation(fields: [admin_id], references: [id])
+  issues     Issue[]
+
+  @@index([admin_id])
+}
+
+model Issue {
+  id         String       @id @default(uuid()) @db.Uuid
+  room_id    String       @db.Uuid
+  worker_id  String?      @db.Uuid
+  student_id String       @db.Uuid
+  title      String       @db.VarChar(255)
+  desc       String?      @db.Text
+  status     ISSUE_STATUS @default(REVIEW)
+  room       Room         @relation(fields: [room_id], references: [id])
+  worker     Worker?      @relation(fields: [worker_id], references: [id], onDelete: SetNull)
+  student    Student      @relation(fields: [student_id], references: [id])
+
+  @@index([room_id])
+  @@index([worker_id])
+  @@index([student_id])
+  @@index([status])
+}
