@@ -1,0 +1,59 @@
+
+FROM node:24-alpine AS base
+
+WORKDIR /app
+RUN corepack enable
+
+# Install all dependencies and generate Prisma Client
+FROM base AS full-deps
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY prisma.config.js ./
+COPY prisma ./prisma
+
+RUN pnpm exec prisma generate
+
+
+# Database initialization
+FROM full-deps AS db-init
+
+COPY src ./src
+COPY docs ./docs
+
+CMD ["sh", "-c", "pnpm exec prisma db push && node src/scripts/initDb.js"]
+
+
+# Install production dependencies only
+FROM base AS prod-deps
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile --prod
+
+# Copy Prisma configuration and schema
+COPY prisma.config.js ./
+COPY prisma ./prisma
+
+# Copy the Prisma Client generated in full-deps
+COPY --from=full-deps /app/node_modules/.prisma ./node_modules/.prisma
+
+
+# Final runtime image
+FROM base AS runtime
+
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=prod-deps /app/package.json ./package.json
+COPY --from=prod-deps /app/prisma.config.js ./prisma.config.js
+COPY --from=prod-deps /app/prisma ./prisma
+
+COPY src ./src
+COPY docs ./docs
+
+RUN mkdir -p uploads/issues && chown -R node:node /app
+
+USER node
+
+EXPOSE 5000
+
+CMD ["node", "src/index.js"]
