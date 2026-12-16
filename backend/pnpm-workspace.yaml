@@ -1,3 +1,5 @@
 allowBuilds:
+  "@prisma/engines": true
+  prisma: true
   esbuild: false
   msgpackr-extract: false
