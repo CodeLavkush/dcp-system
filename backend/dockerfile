@@ -26,23 +26,9 @@ CMD ["sh", "-c", "pnpm exec prisma db push && node src/scripts/initDb.js"]
 
 
 # Install production dependencies only
-# [done-by-R] FROM base AS prod-deps
-
 # Prepare production dependencies while preserving generated Prisma Client
 FROM full-deps AS prod-deps
-
 RUN pnpm prune --prod
-
-# [done-by-R] COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-# [done-by-R] RUN pnpm install --frozen-lockfile --prod
-
-# Copy Prisma configuration and schema
-# [done-by-R] COPY prisma.config.js ./
-# [done-by-R] COPY prisma ./prisma
-
-# Copy the Prisma Client generated in full-deps
-# [done-by-R] COPY --from=full-deps /app/node_modules/.prisma ./node_modules/.prisma
-
 
 # Final runtime image
 FROM base AS runtime
