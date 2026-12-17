@@ -5,6 +5,12 @@ function getIssueService(req) {
   return req.app?.locals?.services?.issue || defaultIssueService;
 }
 
+export async function getDashboard(req, res) {
+  const issueService = getIssueService(req);
+  const result = await issueService.getWorkerDashboard(req.user.id);
+  return sendSuccess(res, 200, result, 'Worker overview retrieved successfully');
+}
+
 export async function listAssignedIssues(req, res) {
   const issueService = getIssueService(req);
   const result = await issueService.listWorkerIssues(

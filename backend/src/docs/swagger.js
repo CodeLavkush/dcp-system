@@ -20,11 +20,7 @@ export function buildOpenApiSpec() {
         '- **Students** register/login, browse rooms and assigned workers, submit complaints (with optional image), and track complaint history.',
         '- **Workers** view assigned complaints, accept, reject with reason (re-routing to Admin while keeping status `REVIEW`), update progress, or resolve.',
         '- **Admins** manage workers, rooms, room-worker assignments, complaints, and sequential escalation configuration.',
-        '- **Background Jobs (BullMQ + Redis)** send Gmail/SMTP notifications and trigger two-stage sequential escalations (`middleLevel` after `issueDuration`s, `topLevel` after another `issueDuration`s) while verifying live PostgreSQL `Issue.status` before sending.',
-        '',
-        '### Existing Schema Policy Notes',
-        'PostgreSQL uses the 6 existing Prisma tables unchanged (`Admin`, `Student`, `Room`, `Escalation_config`, `Worker`, `Issue`).',
-        'Extended complaint state (`workflowState`, complaint `history`, worker rejection reasons, image references, and escalation sent markers) is persisted in Redis metadata (`IssueMetadataStore`) while PostgreSQL remains the source of truth for complaint status (`REVIEW`, `RESOLVED`, `REJECTED`).',
+        '- **Background Jobs (BullMQ + Redis)** send email notifications and trigger two-stage sequential escalations (`middleLevel` after `issueDuration`s, `topLevel` after another `issueDuration`s) while verifying live PostgreSQL `Issue.status` before sending.',
       ].join('\n'),
     },
     servers: [

@@ -19,8 +19,6 @@ export default function AuthPage() {
   // Login fields
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [secretCode, setSecretCode] = useState('');
-  const [adminId, setAdminId] = useState('');
 
   // Registration fields
   const [firstName, setFirstName] = useState('');
@@ -36,14 +34,50 @@ export default function AuthPage() {
     return <Navigate to={ROLE_HOME_ROUTES[user.role] || '/'} replace />;
   }
 
+  const resetFormFields = () => {
+    setEmail('');
+    setPassword('');
+    setFirstName('');
+    setLastName('');
+    setRollNo('');
+    setDepartment('');
+    setCourse('');
+  };
+
   const handleRoleChange = (nextRole) => {
     setRoleTab(nextRole);
+    setStudentMode('login');
+    resetFormFields();
+    setError('');
+  };
+
+  const handleStudentModeChange = (nextMode) => {
+    setStudentMode(nextMode);
+    setPassword('');
     setError('');
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError('Email is required.');
+      return;
+    }
+
+    if (roleTab === 'STUDENT' && studentMode === 'register') {
+      if (!firstName.trim() || !lastName.trim()) {
+        setError('First name and last name are required.');
+        return;
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters.');
+        return;
+      }
+    }
+
     setSubmitting(true);
 
     try {
@@ -51,24 +85,29 @@ export default function AuthPage() {
       if (roleTab === 'STUDENT') {
         if (studentMode === 'register') {
           result = await authApi.studentRegister({
-            firstName,
-            lastName,
-            email,
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            email: trimmedEmail,
             password,
             ...(rollNo !== '' ? { rollNo: Number(rollNo) } : {}),
             ...(department ? { department } : {}),
             ...(course ? { course } : {}),
           });
         } else {
-          result = await authApi.studentLogin({ email, password });
+          result = await authApi.studentLogin({
+            email: trimmedEmail,
+            password,
+          });
         }
-      } else if (roleTab === 'WORKER') {
-        result = await authApi.workerLogin({ email, password });
       } else {
-        result = await authApi.adminLogin({
-          secretCode,
-          ...(adminId.trim() ? { adminId: adminId.trim() } : {}),
+        result = await authApi.workerLogin({
+          email: trimmedEmail,
+          password,
         });
+      }
+
+      if (!result?.user?.role) {
+        throw new Error('Unexpected authentication response from server.');
       }
 
       establishSession(result);
@@ -91,12 +130,12 @@ export default function AuthPage() {
             Digital Complaint Portal
           </h1>
           <p className="mt-1 text-xs text-slate-500">
-            Sign in as Student, Worker, or Admin
+            Sign in as Student or Worker
           </p>
         </div>
 
-        <div className="mb-5 grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
-          {['STUDENT', 'WORKER', 'ADMIN'].map((tab) => (
+        <div className="mb-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+          {['STUDENT', 'WORKER'].map((tab) => (
             <button
               key={tab}
               type="button"
@@ -116,10 +155,7 @@ export default function AuthPage() {
           <div className="mb-4 flex justify-center gap-4 text-xs">
             <button
               type="button"
-              onClick={() => {
-                setStudentMode('login');
-                setError('');
-              }}
+              onClick={() => handleStudentModeChange('login')}
               className={`border-b-2 pb-1 font-medium ${
                 studentMode === 'login'
                   ? 'border-slate-900 text-slate-900'
@@ -130,10 +166,7 @@ export default function AuthPage() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setStudentMode('register');
-                setError('');
-              }}
+              onClick={() => handleStudentModeChange('register')}
               className={`border-b-2 pb-1 font-medium ${
                 studentMode === 'register'
                   ? 'border-slate-900 text-slate-900'
@@ -154,12 +187,17 @@ export default function AuthPage() {
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor="auth-first-name"
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     First Name
                   </label>
                   <input
+                    id="auth-first-name"
                     type="text"
                     required
+                    autoComplete="given-name"
                     value={firstName}
                     onChange={(e) => setFirstName(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
@@ -167,12 +205,17 @@ export default function AuthPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor="auth-last-name"
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     Last Name
                   </label>
                   <input
+                    id="auth-last-name"
                     type="text"
                     required
+                    autoComplete="family-name"
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
@@ -183,10 +226,14 @@ export default function AuthPage() {
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor="auth-roll-no"
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     Roll No
                   </label>
                   <input
+                    id="auth-roll-no"
                     type="number"
                     min="0"
                     value={rollNo}
@@ -196,10 +243,14 @@ export default function AuthPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor="auth-department"
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     Dept
                   </label>
                   <select
+                    id="auth-department"
                     value={department}
                     onChange={(e) => setDepartment(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm focus:border-slate-900 focus:outline-none"
@@ -213,10 +264,14 @@ export default function AuthPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor="auth-course"
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     Course
                   </label>
                   <select
+                    id="auth-course"
                     value={course}
                     onChange={(e) => setCourse(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm focus:border-slate-900 focus:outline-none"
@@ -233,70 +288,52 @@ export default function AuthPage() {
             </>
           )}
 
-          {roleTab !== 'ADMIN' ? (
-            <>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                  placeholder={
-                    roleTab === 'WORKER'
-                      ? 'electrician@dcp.local'
-                      : 'student@dcp.local'
-                  }
-                />
-              </div>
+          <div>
+            <label
+              htmlFor="auth-email"
+              className="mb-1 block text-xs font-medium text-slate-700"
+            >
+              Email
+            </label>
+            <input
+              id="auth-email"
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              placeholder={
+                roleTab === 'WORKER'
+                  ? 'electrician@dcp.local'
+                  : 'student@dcp.local'
+              }
+            />
+          </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={studentMode === 'register' ? 8 : 1}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                  placeholder="••••••••"
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Admin Secret Code
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={secretCode}
-                  onChange={(e) => setSecretCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                  placeholder="Enter admin secret code"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Admin ID <span className="text-slate-400">(optional)</span>
-                </label>
-                <input
-                  type="text"
-                  value={adminId}
-                  onChange={(e) => setAdminId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                  placeholder="UUID if multiple admins exist"
-                />
-              </div>
-            </>
-          )}
+          <div>
+            <label
+              htmlFor="auth-password"
+              className="mb-1 block text-xs font-medium text-slate-700"
+            >
+              Password
+            </label>
+            <input
+              id="auth-password"
+              type="password"
+              required
+              autoComplete={
+                roleTab === 'STUDENT' && studentMode === 'register'
+                  ? 'new-password'
+                  : 'current-password'
+              }
+              minLength={studentMode === 'register' ? 8 : 1}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              placeholder="••••••••"
+            />
+          </div>
 
           <button
             type="submit"

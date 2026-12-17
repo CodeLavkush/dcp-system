@@ -234,6 +234,20 @@ export function createMockPrisma() {
         store.issues[idx] = { ...store.issues[idx], ...data };
         return hydrateIssue(store.issues[idx], include);
       },
+      updateMany: async ({ where = {}, data = {} }) => {
+        let count = 0;
+        for (let idx = 0; idx < store.issues.length; idx += 1) {
+          const hydrated = {
+            ...store.issues[idx],
+            room: store.rooms.find((r) => r.id === store.issues[idx].room_id),
+          };
+          if (matchWhere(hydrated, where)) {
+            store.issues[idx] = { ...store.issues[idx], ...data };
+            count += 1;
+          }
+        }
+        return { count };
+      },
     },
 
     escalation_config: {

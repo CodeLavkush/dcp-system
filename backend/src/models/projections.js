@@ -1,4 +1,4 @@
-import { WORKFLOW_STATES } from '../utils/constants.js';
+import { USER_ROLES, WORKFLOW_STATES } from '../utils/constants.js';
 
 export const STUDENT_SAFE_SELECT = Object.freeze({
   id: true,
@@ -10,12 +10,25 @@ export const STUDENT_SAFE_SELECT = Object.freeze({
   course: true,
 });
 
+export const STUDENT_WORKER_VIEW_SELECT = Object.freeze({
+  id: true,
+  first_name: true,
+  last_name: true,
+});
+
 export const WORKER_SAFE_SELECT = Object.freeze({
   id: true,
   admin_id: true,
   first_name: true,
   last_name: true,
   email: true,
+  role: true,
+});
+
+export const WORKER_PUBLIC_SELECT = Object.freeze({
+  id: true,
+  first_name: true,
+  last_name: true,
   role: true,
 });
 
@@ -33,8 +46,15 @@ export function formatStudent(student) {
   };
 }
 
-export function formatStudentSummary(student) {
+export function formatStudentSummary(student, viewerRole = USER_ROLES.ADMIN) {
   if (!student) return null;
+  if (viewerRole === USER_ROLES.WORKER) {
+    return {
+      id: student.id,
+      firstName: student.first_name,
+      lastName: student.last_name,
+    };
+  }
   return {
     id: student.id,
     firstName: student.first_name,
@@ -48,6 +68,16 @@ export function formatStudentSummary(student) {
 
 export function formatWorker(worker, options = {}) {
   if (!worker) return null;
+
+  if (options.publicOnly) {
+    return {
+      id: worker.id,
+      firstName: worker.first_name,
+      lastName: worker.last_name,
+      role: worker.role ?? null,
+    };
+  }
+
   const base = {
     id: worker.id,
     adminId: worker.admin_id,
@@ -80,9 +110,22 @@ export function formatAdmin(admin) {
   };
 }
 
-export function formatRoom(room, workers = undefined) {
+export function formatRoom(room, workers = undefined, options = {}) {
   if (!room) return null;
   const workerIds = Array.isArray(room.worker_id) ? room.worker_id : [];
+
+  if (options.publicOnly) {
+    return {
+      id: room.id,
+      roomNo: room.room_no ?? null,
+      roomType: room.room_type,
+      floorNo: room.floor_no,
+      buildingType: room.building_type ?? null,
+      workerCount: workerIds.length,
+      hasAvailableWorkers: workerIds.length > 0,
+    };
+  }
+
   return {
     id: room.id,
     adminId: room.admin_id,
@@ -120,14 +163,80 @@ export function deriveDefaultWorkflowState(issue) {
     : WORKFLOW_STATES.ROUTED_TO_ADMIN;
 }
 
-export function formatIssue(issue, metadata = null) {
+function formatTimerForRole(issue, metadata, viewerRole) {
+  if (viewerRole !== USER_ROLES.ADMIN && viewerRole !== USER_ROLES.WORKER) {
+    return undefined;
+  }
+
+  const rawTimer = metadata?.timer;
+  const durationSeconds = Number(rawTimer?.durationSeconds);
+  if (!rawTimer || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return null;
+  }
+
+  const nowMs = Date.now();
+  const isClosed = issue.status === 'RESOLVED' || issue.status === 'REJECTED';
+  const escalation = metadata?.escalation || {};
+  const middleMs = Date.parse(rawTimer.middleDeadlineAt);
+  const topMs = Date.parse(rawTimer.topDeadlineAt);
+
+  const escalated = Boolean(
+    escalation.middleSent ||
+      escalation.topSent ||
+      (!isClosed && Number.isFinite(middleMs) && nowMs >= middleMs)
+  );
+
+  const topEscalated = Boolean(
+    escalation.topSent ||
+      (!isClosed && Number.isFinite(topMs) && nowMs >= topMs)
+  );
+
+  const isAdmin = viewerRole === USER_ROLES.ADMIN;
+
+  return {
+    durationSeconds,
+    startedAt: rawTimer.startedAt,
+    middleDeadlineAt: rawTimer.middleDeadlineAt,
+    ...(isAdmin ? { topDeadlineAt: rawTimer.topDeadlineAt } : {}),
+    stoppedAt: rawTimer.stoppedAt || (isClosed ? metadata?.updatedAt || null : null),
+    escalated,
+    ...(isAdmin ? { topEscalated } : {}),
+    serverTime: new Date(nowMs).toISOString(),
+  };
+}
+
+export function formatIssue(issue, metadata = null, options = {}) {
   if (!issue) return null;
+  const viewerRole = options.viewerRole || USER_ROLES.ADMIN;
+  const isAdmin = viewerRole === USER_ROLES.ADMIN;
+  const isStudent = viewerRole === USER_ROLES.STUDENT;
+
   const escalation = metadata?.escalation || {
     middleSent: false,
     middleSentAt: null,
     topSent: false,
     topSentAt: null,
   };
+  const formattedTimer = formatTimerForRole(issue, metadata, viewerRole);
+
+  const formattedRoom =
+    issue.room !== undefined
+      ? formatRoom(issue.room, undefined, { publicOnly: !isAdmin })
+      : undefined;
+
+  const formattedWorker =
+    issue.worker !== undefined
+      ? issue.worker
+        ? formatWorker(issue.worker, { publicOnly: isStudent })
+        : null
+      : undefined;
+
+  const formattedStudent =
+    !isStudent && issue.student !== undefined
+      ? issue.student
+        ? formatStudentSummary(issue.student, viewerRole)
+        : null
+      : undefined;
 
   return {
     id: issue.id,
@@ -140,17 +249,51 @@ export function formatIssue(issue, metadata = null) {
     workflowState: metadata?.workflowState || deriveDefaultWorkflowState(issue),
     routedTo: issue.worker_id ? 'WORKER' : 'ADMIN',
     image: metadata?.image ?? null,
-    rejectionReason: metadata?.rejectionReason ?? null,
+    ...(!isStudent ? { rejectionReason: metadata?.rejectionReason ?? null } : {}),
     adminRejectionReason: metadata?.adminRejectionReason ?? null,
     progressNote: metadata?.progressNote ?? null,
     resolutionNote: metadata?.resolutionNote ?? null,
-    escalation,
-    ...(issue.room !== undefined ? { room: formatRoom(issue.room) } : {}),
-    ...(issue.worker !== undefined
-      ? { worker: issue.worker ? formatWorker(issue.worker) : null }
-      : {}),
-    ...(issue.student !== undefined
-      ? { student: issue.student ? formatStudentSummary(issue.student) : null }
-      : {}),
+    ...(formattedTimer !== undefined ? { timer: formattedTimer } : {}),
+    ...(isAdmin ? { escalation } : {}),
+    ...(formattedRoom !== undefined ? { room: formattedRoom } : {}),
+    ...(formattedWorker !== undefined ? { worker: formattedWorker } : {}),
+    ...(formattedStudent !== undefined ? { student: formattedStudent } : {}),
   };
+}
+
+export function formatHistoryForRole(history = [], viewerRole = USER_ROLES.ADMIN) {
+  if (!Array.isArray(history)) return [];
+  if (viewerRole === USER_ROLES.ADMIN) {
+    return history;
+  }
+
+  return history
+    .filter(
+      (event) =>
+        event?.type !== 'ESCALATED_MIDDLE' && event?.type !== 'ESCALATED_TOP'
+    )
+    .map((event) => {
+      if (viewerRole === USER_ROLES.STUDENT) {
+        if (event.type === 'WORKER_REJECTED') {
+          return {
+            id: event.id,
+            issueId: event.issueId,
+            type: event.type,
+            actorRole: 'SYSTEM',
+            actorId: null,
+            message: 'Complaint reassigned to Admin for review',
+            details: {},
+            createdAt: event.createdAt ?? null,
+          };
+        }
+        if (event.type === 'WORKER_REMOVED_ROUTED_TO_ADMIN') {
+          return {
+            ...event,
+            actorId: null,
+            details: {},
+          };
+        }
+      }
+      return event;
+    });
 }

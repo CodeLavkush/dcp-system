@@ -7,6 +7,17 @@ const issueIdParam = {
 };
 
 export const workerPaths = {
+  '/api/v1/worker/dashboard': {
+    get: {
+      tags: ['Worker'],
+      summary: 'Get authenticated worker overview statistics, assigned rooms, and urgent complaints',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      responses: {
+        200: { description: 'Worker dashboard summary' },
+        403: { description: 'Requires WORKER role' },
+      },
+    },
+  },
   '/api/v1/worker/issues': {
     get: {
       tags: ['Worker'],

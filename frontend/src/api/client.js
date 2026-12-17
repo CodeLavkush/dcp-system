@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 export const TOKEN_STORAGE_KEY = 'dcp_access_token';
+export const AUTH_EXPIRED_EVENT = 'dcp:auth-expired';
 
 export const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
@@ -25,6 +26,9 @@ apiClient.interceptors.response.use(
     const url = error?.config?.url || '';
     if (status === 401 && !url.includes('/auth/')) {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+      }
     }
     return Promise.reject(error);
   }

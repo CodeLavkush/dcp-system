@@ -8,7 +8,11 @@ import {
   markEscalationCompleted,
   releaseEscalationClaim,
 } from '../services/issueMetadata.service.js';
-import { sendEscalationEmail } from '../services/email.service.js';
+import {
+  resolveAdminEmail,
+  sendAdminEscalatedNoticeEmail,
+  sendEscalationEmail,
+} from '../services/email.service.js';
 
 export async function processEscalationJob(job, deps = {}) {
   const db = deps.prisma || prismaClient;
@@ -82,15 +86,55 @@ export async function processEscalationJob(job, deps = {}) {
     return { skipped: true, reason: 'ALREADY_SENT' };
   }
 
+  let emailSent = false;
   try {
     await sendEmail(level, recipientEmail, issue);
+    emailSent = true;
     await metadataSvc.markEscalationCompleted(issueId, level, recipientEmail);
+
+    if (level === ESCALATION_LEVELS.MIDDLE) {
+      const adminEmail = resolveAdminEmail(issue.room?.admin_id);
+      const isPlaceholderAdmin =
+        adminEmail && adminEmail.toLowerCase() === 'admin@example.com';
+      const shouldNotifyAdmin =
+        typeof deps.sendAdminEscalatedNoticeEmail === 'function' ||
+        (adminEmail &&
+          !isPlaceholderAdmin &&
+          adminEmail.toLowerCase() !== String(recipientEmail).toLowerCase());
+
+      if (shouldNotifyAdmin) {
+        const notifyAdmin =
+          deps.sendAdminEscalatedNoticeEmail || sendAdminEscalatedNoticeEmail;
+        try {
+          await notifyAdmin(level, issue);
+        } catch (adminNotifyErr) {
+          logger.warn('Failed to send Stage 1 escalation copy to ADMIN_EMAIL', {
+            issueId,
+            error: adminNotifyErr.message,
+          });
+        }
+      }
+    }
+
     logger.info('Escalation email processed', { issueId, level, recipientEmail });
     return { sent: true, issueId, level, recipientEmail };
   } catch (err) {
-    // Release claim so BullMQ retry can attempt again (and re-check PG status first).
-    await metadataSvc.releaseEscalationClaim(issueId, level);
-    throw err;
+    if (!emailSent) {
+      // Release claim only when email delivery itself failed so BullMQ retry can resend.
+      await metadataSvc.releaseEscalationClaim(issueId, level);
+      throw err;
+    }
+    logger.warn(
+      'Escalation email sent, but metadata recording failed; keeping deduplication claim to avoid duplicate emails',
+      { issueId, level, error: err.message }
+    );
+    return {
+      sent: true,
+      metadataRecorded: false,
+      issueId,
+      level,
+      recipientEmail,
+    };
   }
 }
 

@@ -91,35 +91,44 @@ export async function scheduleEscalationJobs(issueId, adminId, durationSeconds) 
   const delayMiddleMs = Math.round(seconds * 1000);
   const delayTopMs = Math.round(seconds * 2 * 1000);
 
-  const queue = getEscalationQueue();
-  const middleJobId = buildEscalationJobId(issueId, ESCALATION_LEVELS.MIDDLE);
-  const topJobId = buildEscalationJobId(issueId, ESCALATION_LEVELS.TOP);
+  try {
+    const queue = getEscalationQueue();
+    const middleJobId = buildEscalationJobId(issueId, ESCALATION_LEVELS.MIDDLE);
+    const topJobId = buildEscalationJobId(issueId, ESCALATION_LEVELS.TOP);
 
-  await queue.add(
-    'escalate-middle',
-    { issueId, adminId, level: ESCALATION_LEVELS.MIDDLE },
-    { jobId: middleJobId, delay: delayMiddleMs }
-  );
+    await queue.add(
+      'escalate-middle',
+      { issueId, adminId, level: ESCALATION_LEVELS.MIDDLE },
+      { jobId: middleJobId, delay: delayMiddleMs }
+    );
 
-  await queue.add(
-    'escalate-top',
-    { issueId, adminId, level: ESCALATION_LEVELS.TOP },
-    { jobId: topJobId, delay: delayTopMs }
-  );
+    await queue.add(
+      'escalate-top',
+      { issueId, adminId, level: ESCALATION_LEVELS.TOP },
+      { jobId: topJobId, delay: delayTopMs }
+    );
 
-  logger.info('Scheduled sequential escalation jobs', {
-    issueId,
-    adminId,
-    middleDelayMs: delayMiddleMs,
-    topDelayMs: delayTopMs,
-  });
+    logger.info('Scheduled sequential escalation jobs', {
+      issueId,
+      adminId,
+      middleDelayMs: delayMiddleMs,
+      topDelayMs: delayTopMs,
+    });
 
-  return {
-    scheduled: true,
-    middleJobId,
-    topJobId,
-    intervalSeconds: seconds,
-  };
+    return {
+      scheduled: true,
+      middleJobId,
+      topJobId,
+      intervalSeconds: seconds,
+    };
+  } catch (err) {
+    logger.error('Failed to schedule BullMQ escalation jobs', {
+      issueId,
+      adminId,
+      error: err.message,
+    });
+    return { scheduled: false, reason: 'QUEUE_ERROR' };
+  }
 }
 
 export async function cancelEscalationJobs(issueId) {

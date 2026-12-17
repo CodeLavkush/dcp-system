@@ -40,6 +40,13 @@ export async function uploadIssueImage(req, res) {
     if (!isOwnerStudent && !isOwnerAdmin) {
       throw new ApiError(403, 'You are not authorized to attach an image to this complaint');
     }
+
+    if (existingIssue.status !== 'REVIEW') {
+      throw new ApiError(
+        400,
+        `Cannot attach an image because complaint status is ${existingIssue.status}`
+      );
+    }
   }
 
   const uploaded = await storageService.uploadIssueImage(req.file);

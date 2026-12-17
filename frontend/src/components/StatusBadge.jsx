@@ -14,7 +14,9 @@ const WORKFLOW_STYLES = {
   REJECTED: 'bg-rose-50 text-rose-700 border-rose-200',
 };
 
-export function StatusBadge({ status, workflowState, escalation }) {
+export function StatusBadge({ status, workflowState, escalation, viewerRole }) {
+  const showEscalation = viewerRole === 'ADMIN';
+
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <span
@@ -36,12 +38,12 @@ export function StatusBadge({ status, workflowState, escalation }) {
         </span>
       )}
 
-      {escalation?.middleSent && (
+      {showEscalation && escalation?.middleSent && (
         <span className="inline-flex items-center rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-xs font-medium text-orange-700">
           Middle Escalated
         </span>
       )}
-      {escalation?.topSent && (
+      {showEscalation && escalation?.topSent && (
         <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
           Top Escalated
         </span>

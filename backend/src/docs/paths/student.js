@@ -82,6 +82,17 @@ export const studentPaths = {
       },
     },
   },
+  '/api/v1/issues/my/dashboard': {
+    get: {
+      tags: ['Student'],
+      summary: 'Get authenticated student overview statistics and recent complaints',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      responses: {
+        200: { description: 'Student dashboard summary' },
+        403: { description: 'Requires STUDENT role' },
+      },
+    },
+  },
   '/api/v1/issues/my': {
     get: {
       tags: ['Student'],

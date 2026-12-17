@@ -24,6 +24,18 @@ const authRateLimiter = rateLimit({
   },
 });
 
+const adminAuthRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  skip: () => env.NODE_ENV === 'test',
+  message: {
+    success: false,
+    message: 'Too many admin authentication attempts, please try again later',
+  },
+});
+
 router.post(
   '/student/register',
   authRateLimiter,
@@ -47,7 +59,7 @@ router.post(
 
 router.post(
   '/admin/login',
-  authRateLimiter,
+  adminAuthRateLimiter,
   validate({ body: adminLoginSchema }),
   authController.loginAdmin
 );

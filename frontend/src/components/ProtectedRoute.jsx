@@ -2,7 +2,11 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../store/AuthContext.jsx';
 import { ROLE_HOME_ROUTES } from '../utils/constants.js';
 
-export default function ProtectedRoute({ allowedRoles, children }) {
+export default function ProtectedRoute({
+  allowedRoles,
+  unauthenticatedRedirect = '/login',
+  children,
+}) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -14,7 +18,7 @@ export default function ProtectedRoute({ allowedRoles, children }) {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={unauthenticatedRedirect} replace />;
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {

@@ -37,6 +37,12 @@ router.post(
 );
 
 router.get(
+  '/issues/my/dashboard',
+  requireRole(USER_ROLES.STUDENT),
+  studentController.getDashboard
+);
+
+router.get(
   '/issues/my',
   requireRole(USER_ROLES.STUDENT),
   validate({ query: listMyIssuesQuerySchema }),

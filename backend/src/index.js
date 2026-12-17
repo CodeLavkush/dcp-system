@@ -1,6 +1,10 @@
 import app from './app.js';
 import env from './config/env.js';
-import { connectRedis, disconnectRedis } from './config/redis.js';
+import {
+  connectRedis,
+  disconnectRedis,
+  getRedisClient,
+} from './config/redis.js';
 import { connectDB, disconnectDB } from './db/index.js';
 import { closeQueues } from './queues/index.js';
 import logger from './utils/logger.js';
@@ -9,6 +13,12 @@ import { startWorkers, stopWorkers } from './workers/index.js';
 let server = null;
 
 async function bootstrap() {
+  if (env.NODE_ENV === 'production' && env.IS_DEFAULT_JWT_SECRET) {
+    logger.warn(
+      'SECURITY WARNING: Using default placeholder JWT_SECRET in production. Set a strong random JWT_SECRET immediately.'
+    );
+  }
+
   await connectDB();
   logger.info('PostgreSQL connected via Prisma');
 
@@ -23,14 +33,23 @@ async function bootstrap() {
     );
   }
 
-  if (redisConnected && env.RUN_WORKERS_IN_PROCESS) {
-    startWorkers();
+  if (env.RUN_WORKERS_IN_PROCESS) {
+    if (redisConnected) {
+      startWorkers();
+    } else {
+      getRedisClient().once('ready', () => {
+        logger.info('Redis reconnected; starting in-process BullMQ workers');
+        startWorkers();
+      });
+    }
   }
 
   server = app.listen(env.PORT, () => {
     logger.info(`DCP backend listening on port ${env.PORT}`, {
       env: env.NODE_ENV,
-      swaggerUrl: `${env.APP_URL.replace(/\/+$/, '')}/api-docs`,
+      ...(env.SWAGGER_ACCESS !== 'disabled'
+        ? { swaggerUrl: `http://localhost:${env.PORT}/api-docs` }
+        : {}),
     });
   });
 }

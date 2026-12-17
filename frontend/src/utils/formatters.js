@@ -24,6 +24,23 @@ export function formatDurationSeconds(seconds) {
   return `${num}s`;
 }
 
+export function formatCountdown(totalSeconds) {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const days = Math.floor(safe / 86400);
+  const hours = Math.floor((safe % 86400) / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+
+  const pad = (val) => String(val).padStart(2, '0');
+  if (days > 0) {
+    return `${days}d ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+  if (hours > 0) {
+    return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
 export function formatDateTime(isoString) {
   if (!isoString) return '—';
   const date = new Date(isoString);

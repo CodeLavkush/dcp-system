@@ -6,11 +6,16 @@ import swaggerUi from 'swagger-ui-express';
 import env from './config/env.js';
 import buildOpenApiSpec from './docs/swagger.js';
 import {
+  authenticate,
+  requireRole,
+} from './middlewares/auth.middleware.js';
+import {
   errorHandler,
   notFoundHandler,
 } from './middlewares/error.middleware.js';
 import { healthCheckHandler } from './routes/health.routes.js';
 import apiRouter from './routes/index.js';
+import { USER_ROLES } from './utils/constants.js';
 import logger from './utils/logger.js';
 
 export function createApp(options = {}) {
@@ -71,20 +76,31 @@ export function createApp(options = {}) {
   }
 
   const openApiSpec = buildOpenApiSpec();
+  const swaggerAccess = options.swaggerAccess || env.SWAGGER_ACCESS;
 
   app.get('/health', healthCheckHandler);
-  app.get('/api-docs.json', (_req, res) => res.status(200).json(openApiSpec));
-  app.use(
-    '/api-docs',
-    swaggerUi.serve,
-    swaggerUi.setup(openApiSpec, {
-      explorer: true,
-      customSiteTitle: 'DCP API Documentation',
-      swaggerOptions: {
-        persistAuthorization: true,
-      },
-    })
-  );
+  if (swaggerAccess !== 'disabled') {
+    const docsGuards =
+      swaggerAccess === 'admin'
+        ? [authenticate, requireRole(USER_ROLES.ADMIN)]
+        : [];
+
+    app.get('/api-docs.json', ...docsGuards, (_req, res) =>
+      res.status(200).json(openApiSpec)
+    );
+    app.use(
+      '/api-docs',
+      ...docsGuards,
+      swaggerUi.serve,
+      swaggerUi.setup(openApiSpec, {
+        explorer: true,
+        customSiteTitle: 'DCP API Documentation',
+        swaggerOptions: {
+          persistAuthorization: true,
+        },
+      })
+    );
+  }
 
   app.use('/api/v1', apiRouter);
 
