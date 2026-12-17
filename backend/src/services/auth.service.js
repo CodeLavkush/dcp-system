@@ -101,12 +101,15 @@ export async function loginAdmin(payload, deps = {}) {
   if (payload.adminId) {
     const admin = await db.admin.findUnique({
       where: { id: payload.adminId },
+      select: { id: true, secret_code: true },
     });
     if (admin && (await verifySecret(payload.secretCode, admin.secret_code))) {
       matchedAdmin = admin;
     }
   } else {
-    const admins = await db.admin.findMany();
+    const admins = await db.admin.findMany({
+      select: { id: true, secret_code: true },
+    });
     for (const admin of admins) {
       if (await verifySecret(payload.secretCode, admin.secret_code)) {
         matchedAdmin = admin;

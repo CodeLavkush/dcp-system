@@ -47,6 +47,7 @@ const envSchema = z.object({
       if (val === undefined) return undefined;
       return val === 'true' || val === '1';
     }),
+  SWAGGER_ACCESS: z.enum(['auto', 'public', 'admin', 'disabled']).default('auto'),
   APP_URL: z.string().default('http://localhost:5000'),
   FRONTEND_URL: z.string().default('http://localhost:5173'),
 });
@@ -77,6 +78,20 @@ export function loadEnv(source = process.env) {
 
   const jwtSecret =
     data.JWT_SECRET || 'dcp-dev-only-jwt-secret-change-before-production';
+
+  const placeholderJwtSecrets = new Set([
+    'change-this-in-production-min-32-characters',
+    'replace-with-strong-random-jwt-secret-min-32-chars',
+    'dcp-dev-only-jwt-secret-change-before-production',
+  ]);
+  const isDefaultJwtSecret = placeholderJwtSecrets.has(jwtSecret);
+
+  const swaggerAccess =
+    data.SWAGGER_ACCESS === 'auto'
+      ? data.NODE_ENV === 'development' || data.NODE_ENV === 'test'
+        ? 'public'
+        : 'disabled'
+      : data.SWAGGER_ACCESS;
 
   const hasR2Config = Boolean(
     data.R2_ENDPOINT &&
@@ -113,6 +128,8 @@ export function loadEnv(source = process.env) {
   return {
     ...data,
     JWT_SECRET: jwtSecret,
+    IS_DEFAULT_JWT_SECRET: isDefaultJwtSecret,
+    SWAGGER_ACCESS: swaggerAccess,
     COOKIE_SECURE: cookieSecure,
     SMTP_SECURE: smtpSecure,
     EMAIL_FROM: data.EMAIL_FROM || data.SMTP_USER || 'no-reply@dcp.local',

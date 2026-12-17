@@ -157,6 +157,45 @@ describe('Escalation & Email Background Worker Logic', () => {
     assert.equal(sentEmails.length, 1);
   });
 
+  it('keeps deduplication claim if email succeeded and metadata write fails so authority is never emailed twice', async () => {
+    const sendEscalationEmail = async (level, recipientEmail) => {
+      sentEmails.push({ level, recipientEmail });
+    };
+
+    const flakyMetadata = {
+      claimEscalationLevel: issueMetadata.claimEscalationLevel,
+      releaseEscalationClaim: issueMetadata.releaseEscalationClaim,
+      markEscalationCompleted: async () => {
+        throw new Error('Redis write timeout');
+      },
+    };
+
+    const first = await processEscalationJob(
+      { id: 'job-meta-fail-1', data: { issueId: issue.id, level: 'MIDDLE' } },
+      {
+        prisma: mockPrisma,
+        metadataService: flakyMetadata,
+        sendEscalationEmail,
+      }
+    );
+    assert.equal(first.sent, true);
+    assert.equal(first.metadataRecorded, false);
+    assert.equal(sentEmails.length, 1);
+
+    // Subsequent job must be skipped as ALREADY_SENT instead of sending a duplicate email
+    const second = await processEscalationJob(
+      { id: 'job-meta-fail-2', data: { issueId: issue.id, level: 'MIDDLE' } },
+      {
+        prisma: mockPrisma,
+        metadataService: issueMetadata,
+        sendEscalationEmail,
+      }
+    );
+    assert.equal(second.skipped, true);
+    assert.equal(second.reason, 'ALREADY_SENT');
+    assert.equal(sentEmails.length, 1);
+  });
+
   it('dispatches all notification job types in email worker', async () => {
     const calls = [];
     const fakeEmailService = {
@@ -188,5 +227,35 @@ describe('Escalation & Email Background Worker Logic', () => {
       calls.map((c) => c[0]),
       ['WORKER_ASSIGNED', 'NO_WORKER_AVAILABLE_ADMIN', 'WORKER_REJECTED_ADMIN']
     );
+  });
+
+  it('notifies configured admin callback on Stage 1 escalation without duplicating authority email', async () => {
+    const authorityEmails = [];
+    const adminNotices = [];
+
+    const res = await processEscalationJob(
+      { id: 'job-stage1-admin', data: { issueId: issue.id, level: 'MIDDLE' } },
+      {
+        prisma: mockPrisma,
+        metadataService: issueMetadata,
+        sendEscalationEmail: async (level, recipientEmail, targetIssue) => {
+          authorityEmails.push({ level, recipientEmail, issueId: targetIssue.id });
+        },
+        sendAdminEscalatedNoticeEmail: async (level, targetIssue) => {
+          adminNotices.push({
+            level,
+            issueId: targetIssue.id,
+            duration: targetIssue.room?.admin?.escalation_config?.issue_duration,
+          });
+        },
+      }
+    );
+
+    assert.equal(res.sent, true);
+    assert.equal(authorityEmails.length, 1);
+    assert.equal(authorityEmails[0].recipientEmail, 'hod@example.com');
+    assert.equal(adminNotices.length, 1);
+    assert.equal(adminNotices[0].level, 'MIDDLE');
+    assert.equal(Number(adminNotices[0].duration), 86400);
   });
 });

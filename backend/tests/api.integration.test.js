@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { loadEnv } from '../src/config/env.js';
 import * as adminService from '../src/services/admin.service.js';
 import * as authService from '../src/services/auth.service.js';
 import * as issueService from '../src/services/issue.service.js';
@@ -44,12 +45,16 @@ function createTestServices(mockPrisma, spyQueues) {
       getRoomWorkers: (roomId) => issueService.getRoomWorkers(roomId, deps),
       createStudentIssue: (studentId, p) =>
         issueService.createStudentIssue(studentId, p, deps),
+      getStudentDashboard: (studentId) =>
+        issueService.getStudentDashboard(studentId, deps),
       listStudentIssues: (studentId, q) =>
         issueService.listStudentIssues(studentId, q, deps),
       getStudentIssueById: (studentId, issueId) =>
         issueService.getStudentIssueById(studentId, issueId, deps),
       getStudentIssueHistory: (studentId, issueId) =>
         issueService.getStudentIssueHistory(studentId, issueId, deps),
+      getWorkerDashboard: (workerId) =>
+        issueService.getWorkerDashboard(workerId, deps),
       listWorkerIssues: (workerId, q) =>
         issueService.listWorkerIssues(workerId, q, deps),
       getWorkerIssueById: (workerId, issueId) =>
@@ -163,6 +168,19 @@ describe('DCP Backend API Integration Tests', () => {
     const uiRes = await request(app).get('/api-docs/');
     assert.equal(uiRes.status, 200);
     assert.match(uiRes.text, /swagger-ui/i);
+
+    assert.equal(
+      loadEnv({
+        NODE_ENV: 'production',
+        JWT_SECRET: '0123456789abcdef0123456789abcdef',
+      }).SWAGGER_ACCESS,
+      'disabled'
+    );
+    const disabledApp = createApp({
+      swaggerAccess: 'disabled',
+      services: createTestServices(mockPrisma, spyQueues),
+    });
+    assert.equal((await request(disabledApp).get('/api-docs.json')).status, 404);
   });
 
   it('enforces authentication, RBAC, and logout token revocation', async () => {
@@ -369,6 +387,7 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(noWorkerIssueRes.status, 201);
     assert.equal(noWorkerIssueRes.body.data.routedTo, 'ADMIN');
     assert.equal(spyQueues.emailJobs[1].type, 'NO_WORKER_AVAILABLE_ADMIN');
+    assert.equal(spyQueues.emailJobs[1].payload.recipientEmail, 'hod@example.com');
 
     // 3. Worker logs in, accepts, updates progress, then rejects with reason
     const workerLogin = await request(app)
@@ -394,6 +413,7 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(rejectRes.body.data.workerId, null);
     assert.equal(rejectRes.body.data.rejectionReason, 'Requires projector vendor repair');
     assert.equal(spyQueues.emailJobs[2].type, 'WORKER_REJECTED_ADMIN');
+    assert.equal(spyQueues.emailJobs[2].payload.recipientEmail, 'hod@example.com');
 
     // Worker no longer owns the rejected complaint
     const workerAccessAfterReject = await request(app)
@@ -538,5 +558,623 @@ describe('DCP Backend API Integration Tests', () => {
     const fetchImg = await request(app).get(`/api/v1/uploads/issues/${fileName}`);
     assert.equal(fetchImg.status, 200);
     assert.equal(fetchImg.headers['content-type'], 'image/png');
+  });
+
+  it('protects /api-docs in admin mode, strips cross-role PII & escalation emails, and rejects untrusted image URLs', async () => {
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: adminSecret });
+    const adminToken = adminLogin.body.data.accessToken;
+
+    const workerCreate = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Karan',
+        lastName: 'Mehta',
+        email: 'karan@college.edu',
+        password: 'WorkerPass123!',
+        role: 'TECHNICIAN',
+      });
+    const workerId = workerCreate.body.data.worker.id;
+
+    const roomCreate = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 405,
+        roomType: 'LAB',
+        floorNo: 4,
+        buildingType: 'NEW',
+        workerIds: [workerId],
+      });
+    const roomId = roomCreate.body.data.room.id;
+
+    const regStudent = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Neha',
+        lastName: 'Joshi',
+        email: 'neha@college.edu',
+        password: 'Password123!',
+        rollNo: 22,
+      });
+    const studentToken = regStudent.body.data.accessToken;
+
+    const workerLogin = await request(app)
+      .post('/api/v1/auth/worker/login')
+      .send({ email: 'karan@college.edu', password: 'WorkerPass123!' });
+    const workerToken = workerLogin.body.data.accessToken;
+
+    // 1. Admin-gated Swagger mode blocks unauthenticated, student, and worker requests
+    const protectedApp = createApp({
+      swaggerAccess: 'admin',
+      services: createTestServices(mockPrisma, spyQueues),
+    });
+
+    assert.equal((await request(protectedApp).get('/api-docs.json')).status, 401);
+    assert.equal(
+      (
+        await request(protectedApp)
+          .get('/api-docs.json')
+          .set('Authorization', `Bearer ${studentToken}`)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(protectedApp)
+          .get('/api-docs.json')
+          .set('Authorization', `Bearer ${workerToken}`)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(protectedApp)
+          .get('/api-docs.json')
+          .set('Authorization', `Bearer ${adminToken}`)
+      ).status,
+      200
+    );
+
+    // 2. Untrusted external imageUrl is rejected on complaint creation
+    const badImageRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workerId,
+        title: 'Broken smart board',
+        imageUrl: 'https://evil.example/tracker.png',
+      });
+    assert.equal(badImageRes.status, 400);
+
+    // 3. Room workers endpoint omits worker email & adminId for students
+    const roomWorkersRes = await request(app)
+      .get(`/api/v1/rooms/${roomId}/workers`)
+      .set('Authorization', `Bearer ${studentToken}`);
+    assert.equal(roomWorkersRes.status, 200);
+    assert.equal(roomWorkersRes.body.data.workers[0].email, undefined);
+    assert.equal(roomWorkersRes.body.data.workers[0].adminId, undefined);
+    assert.equal(roomWorkersRes.body.data.room.workerIds, undefined);
+
+    // 4. Create valid issue and simulate an escalation history event containing authority email
+    const issueRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workerId,
+        title: 'Broken smart board',
+      });
+    assert.equal(issueRes.status, 201);
+    const issueId = issueRes.body.data.issueId;
+
+    await issueMetadata.markEscalationCompleted(
+      issueId,
+      'MIDDLE',
+      'secret-hod@college.edu'
+    );
+
+    // Student does not see escalation status, worker email, or authority email in history
+    const studentDetail = await request(app)
+      .get(`/api/v1/issues/${issueId}`)
+      .set('Authorization', `Bearer ${studentToken}`);
+    assert.equal(studentDetail.status, 200);
+    assert.equal(studentDetail.body.data.escalation, undefined);
+    assert.equal(studentDetail.body.data.worker.email, undefined);
+    assert.equal(
+      studentDetail.body.data.history.some(
+        (e) =>
+          e.type === 'ESCALATED_MIDDLE' ||
+          String(e.message).includes('secret-hod@college.edu')
+      ),
+      false
+    );
+
+    // Worker does not see student email/rollNo or authority email in history
+    const workerDetail = await request(app)
+      .get(`/api/v1/worker/issues/${issueId}`)
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(workerDetail.status, 200);
+    assert.equal(workerDetail.body.data.escalation, undefined);
+    assert.equal(workerDetail.body.data.student.email, undefined);
+    assert.equal(workerDetail.body.data.student.rollNo, undefined);
+    assert.equal(
+      workerDetail.body.data.history.some(
+        (e) =>
+          e.type === 'ESCALATED_MIDDLE' ||
+          String(e.message).includes('secret-hod@college.edu')
+      ),
+      false
+    );
+
+    // Admin still sees full escalation state, authority email history, and student email
+    const adminDetail = await request(app)
+      .get(`/api/v1/admin/issues/${issueId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminDetail.status, 200);
+    assert.equal(adminDetail.body.data.escalation.middleSent, true);
+    assert.equal(adminDetail.body.data.student.email, 'neha@college.edu');
+    assert.equal(
+      adminDetail.body.data.history.some((e) => e.type === 'ESCALATED_MIDDLE'),
+      true
+    );
+
+    // 5. Attaching an image to an already RESOLVED issue is blocked
+    const resolveRes = await request(app)
+      .patch(`/api/v1/admin/issues/${issueId}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolutionNote: 'Fixed power supply' });
+    assert.equal(resolveRes.status, 200);
+
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const lateAttach = await request(app)
+      .post('/api/v1/uploads/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .field('issueId', issueId)
+      .attach('image', validPng, {
+        filename: 'late.png',
+        contentType: 'image/png',
+      });
+    assert.equal(lateAttach.status, 400);
+
+    // 6. Concurrent reject/resolve conflict returns 409 and never reopens RESOLVED issue
+    const issue2Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workerId,
+        title: 'Concurrent race test',
+      });
+    assert.equal(issue2Res.status, 201);
+    const issue2Id = issue2Res.body.data.issueId;
+
+    const originalTx = mockPrisma.$transaction;
+    let simulatedRace = false;
+    mockPrisma.$transaction = async (fn) => {
+      if (!simulatedRace) {
+        simulatedRace = true;
+        // Simulate Admin resolving the issue between initial read and updateMany
+        await mockPrisma.issue.update({
+          where: { id: issue2Id },
+          data: { status: 'RESOLVED' },
+        });
+      }
+      return originalTx(fn);
+    };
+
+    const racedReject = await request(app)
+      .patch(`/api/v1/worker/issues/${issue2Id}/reject`)
+      .set('Authorization', `Bearer ${workerToken}`)
+      .send({ reason: 'Too late to reject' });
+    mockPrisma.$transaction = originalTx;
+
+    assert.equal(racedReject.status, 409);
+    const persisted = await mockPrisma.issue.findUnique({ where: { id: issue2Id } });
+    assert.equal(persisted.status, 'RESOLVED');
+  });
+
+  it('exposes admin-configured timer immediately on assignment, passes duration to email, and stops on resolve/reject', async () => {
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: adminSecret });
+    const adminToken = adminLogin.body.data.accessToken;
+
+    await request(app)
+      .put('/api/v1/admin/escalation-config')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        middleLevel: 'hod@college.edu',
+        topLevel: 'principal@college.edu',
+        issueDuration: 300,
+      });
+
+    const wRes = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Ravi',
+        lastName: 'Verma',
+        email: 'ravi@college.edu',
+        password: 'WorkerPass123!',
+        role: 'ELECTRICIAN',
+      });
+    const workerId = wRes.body.data.worker.id;
+
+    const rRes = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 501,
+        roomType: 'CLASSROOM',
+        floorNo: 5,
+        buildingType: 'NEW',
+        workerIds: [workerId],
+      });
+    const roomId = rRes.body.data.room.id;
+
+    const stuReg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Amit',
+        lastName: 'Kumar',
+        email: 'amit@college.edu',
+        password: 'Password123!',
+      });
+    const studentToken = stuReg.body.data.accessToken;
+
+    const wLogin = await request(app)
+      .post('/api/v1/auth/worker/login')
+      .send({ email: 'ravi@college.edu', password: 'WorkerPass123!' });
+    const workerToken = wLogin.body.data.accessToken;
+
+    // 1. Submit complaint -> Worker email includes durationSeconds & Worker list immediately has timer
+    const createRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workerId,
+        title: 'Fan regulator sparking',
+      });
+    assert.equal(createRes.status, 201);
+    const issueId = createRes.body.data.issueId;
+    assert.equal(createRes.body.data.timer, undefined);
+
+    const assignedEmailJob = spyQueues.emailJobs.find(
+      (j) => j.type === 'WORKER_ASSIGNED' && j.payload.issueId === issueId
+    );
+    assert.ok(assignedEmailJob);
+    assert.equal(assignedEmailJob.payload.durationSeconds, 300);
+
+    const workerListRes = await request(app)
+      .get('/api/v1/worker/issues')
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(workerListRes.status, 200);
+    const listedIssue = workerListRes.body.data.items.find((i) => i.id === issueId);
+    assert.equal(listedIssue.timer.durationSeconds, 300);
+    assert.equal(listedIssue.timer.escalated, false);
+    assert.equal(listedIssue.timer.stoppedAt, null);
+    assert.equal(listedIssue.timer.topDeadlineAt, undefined);
+    assert.equal(listedIssue.escalation, undefined);
+
+    // 2. Accept keeps timer running; Resolve stops it
+    const acceptRes = await request(app)
+      .patch(`/api/v1/worker/issues/${issueId}/accept`)
+      .set('Authorization', `Bearer ${workerToken}`)
+      .send({});
+    assert.equal(acceptRes.status, 200);
+    assert.equal(acceptRes.body.data.timer.durationSeconds, 300);
+    assert.equal(acceptRes.body.data.timer.stoppedAt, null);
+
+    const resolveRes = await request(app)
+      .patch(`/api/v1/worker/issues/${issueId}/resolve`)
+      .set('Authorization', `Bearer ${workerToken}`)
+      .send({ resolutionNote: 'Replaced regulator' });
+    assert.equal(resolveRes.status, 200);
+    assert.equal(resolveRes.body.data.status, 'RESOLVED');
+    assert.ok(resolveRes.body.data.timer.stoppedAt);
+    assert.ok(spyQueues.cancelledEscalations.includes(issueId));
+
+    // 3. Second complaint: simulate MIDDLE escalation -> Worker sees timer.escalated=true,
+    // Admin sees Stage 2 topDeadlineAt + escalation, and Admin reject stops the timer.
+    const create2Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workerId,
+        title: 'Main switch tripping',
+      });
+    const issue2Id = create2Res.body.data.issueId;
+
+    await issueMetadata.markEscalationCompleted(issue2Id, 'MIDDLE', 'hod@college.edu');
+
+    const workerEscalatedView = await request(app)
+      .get(`/api/v1/worker/issues/${issue2Id}`)
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(workerEscalatedView.status, 200);
+    assert.equal(workerEscalatedView.body.data.timer.escalated, true);
+    assert.equal(workerEscalatedView.body.data.escalation, undefined);
+
+    const adminEscalatedView = await request(app)
+      .get(`/api/v1/admin/issues/${issue2Id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminEscalatedView.status, 200);
+    assert.equal(adminEscalatedView.body.data.timer.escalated, true);
+    assert.equal(adminEscalatedView.body.data.timer.topEscalated, false);
+    assert.ok(adminEscalatedView.body.data.timer.topDeadlineAt);
+    assert.equal(adminEscalatedView.body.data.escalation.middleSent, true);
+
+    const adminRejectRes = await request(app)
+      .patch(`/api/v1/admin/issues/${issue2Id}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Duplicate report' });
+    assert.equal(adminRejectRes.status, 200);
+    assert.equal(adminRejectRes.body.data.status, 'REJECTED');
+    assert.ok(adminRejectRes.body.data.timer.stoppedAt);
+    assert.ok(spyQueues.cancelledEscalations.includes(issue2Id));
+  });
+
+  it('serves accurate, role-scoped student and worker overview dashboards without leaking private fields', async () => {
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: adminSecret });
+    const adminToken = adminLogin.body.data.accessToken;
+
+    await request(app)
+      .put('/api/v1/admin/escalation-config')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        middleLevel: 'private-hod@college.edu',
+        topLevel: 'private-principal@college.edu',
+        issueDuration: 300,
+      });
+
+    const w1Res = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Worker',
+        lastName: 'Alpha',
+        email: 'alpha@college.edu',
+        password: 'WorkerPass123!',
+        role: 'ELECTRICIAN',
+      });
+    const w1Id = w1Res.body.data.worker.id;
+
+    const w2Res = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Worker',
+        lastName: 'Beta',
+        email: 'beta@college.edu',
+        password: 'WorkerPass123!',
+        role: 'PLUMBER',
+      });
+    const w2Id = w2Res.body.data.worker.id;
+
+    const r1Res = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 101,
+        roomType: 'CLASSROOM',
+        floorNo: 1,
+        buildingType: 'NEW',
+        workerIds: [w1Id],
+      });
+    const r1Id = r1Res.body.data.room.id;
+
+    const r2Res = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 102,
+        roomType: 'LAB',
+        floorNo: 1,
+        buildingType: 'OLD',
+        workerIds: [w2Id],
+      });
+    const r2Id = r2Res.body.data.room.id;
+
+    const rEmptyRes = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 103,
+        roomType: 'OFFICE',
+        floorNo: 1,
+      });
+    const rEmptyId = rEmptyRes.body.data.room.id;
+
+    const s1Reg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Meera',
+        lastName: 'Kapoor',
+        email: 'meera@college.edu',
+        password: 'Password123!',
+      });
+    const s1Token = s1Reg.body.data.accessToken;
+
+    const s2Reg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Kabir',
+        lastName: 'Roy',
+        email: 'kabir@college.edu',
+        password: 'Password123!',
+      });
+    const s2Token = s2Reg.body.data.accessToken;
+
+    const w1Login = await request(app)
+      .post('/api/v1/auth/worker/login')
+      .send({ email: 'alpha@college.edu', password: 'WorkerPass123!' });
+    const w1Token = w1Login.body.data.accessToken;
+
+    // RBAC checks
+    assert.equal((await request(app).get('/api/v1/issues/my/dashboard')).status, 401);
+    assert.equal((await request(app).get('/api/v1/worker/dashboard')).status, 401);
+    assert.equal(
+      (
+        await request(app)
+          .get('/api/v1/issues/my/dashboard')
+          .set('Authorization', `Bearer ${w1Token}`)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get('/api/v1/worker/dashboard')
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get('/api/v1/worker/dashboard')
+          .set('Authorization', `Bearer ${adminToken}`)
+      ).status,
+      403
+    );
+
+    // Create Student 1 issues:
+    // 1. Open assigned to Worker 1 (within deadline)
+    const i1Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s1Token}`)
+      .send({ roomId: r1Id, workerId: w1Id, title: 'Tube light flickering' });
+    const i1Id = i1Res.body.data.issueId;
+
+    // 2. Open assigned to Worker 1, then past deadline (overdue, NOT formally escalated)
+    const i2Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s1Token}`)
+      .send({ roomId: r1Id, workerId: w1Id, title: 'AC power tripped' });
+    const i2Id = i2Res.body.data.issueId;
+    await issueMetadata.updateIssueMetadata(i2Id, {
+      timer: {
+        startedAt: new Date(Date.now() - 600_000).toISOString(),
+        middleDeadlineAt: new Date(Date.now() - 300_000).toISOString(),
+        topDeadlineAt: new Date(Date.now() + 600_000).toISOString(),
+      },
+    });
+
+    // 3. Open assigned to Worker 1 and formally escalated
+    const i3Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s1Token}`)
+      .send({ roomId: r1Id, workerId: w1Id, title: 'Projector fuse blown' });
+    const i3Id = i3Res.body.data.issueId;
+    await issueMetadata.updateIssueMetadata(i3Id, {
+      timer: {
+        startedAt: new Date(Date.now() - 700_000).toISOString(),
+        middleDeadlineAt: new Date(Date.now() - 400_000).toISOString(),
+        topDeadlineAt: new Date(Date.now() + 500_000).toISOString(),
+      },
+    });
+    await issueMetadata.markEscalationCompleted(i3Id, 'MIDDLE', 'private-hod@college.edu');
+
+    // 4. Open unassigned (routed to Admin via empty room)
+    await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s1Token}`)
+      .send({ roomId: rEmptyId, title: 'Office intercom silent' });
+
+    // 5. Resolved by Worker 1 (with worker_id still set -> counts as resolved, NOT open/routedToAdmin)
+    const i5Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s1Token}`)
+      .send({ roomId: r1Id, workerId: w1Id, title: 'Socket loose' });
+    const i5Id = i5Res.body.data.issueId;
+    await request(app)
+      .patch(`/api/v1/worker/issues/${i5Id}/resolve`)
+      .set('Authorization', `Bearer ${w1Token}`)
+      .send({ resolutionNote: 'Tightened wall socket' });
+
+    // 6. Rejected by Admin in empty room (worker_id=null -> counts as rejected, NOT routedToAdmin!)
+    const i6Res = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s1Token}`)
+      .send({ roomId: rEmptyId, title: 'Old chair scuff' });
+    const i6Id = i6Res.body.data.issueId;
+    await request(app)
+      .patch(`/api/v1/admin/issues/${i6Id}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Cosmetic only' });
+
+    // 7. Student 2 + Worker 2 issue (must NEVER appear in Student 1 or Worker 1 overviews)
+    await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${s2Token}`)
+      .send({ roomId: r2Id, workerId: w2Id, title: 'Lab sink clogged' });
+
+    // Verify Student 1 Overview
+    const sDashRes = await request(app)
+      .get('/api/v1/issues/my/dashboard')
+      .set('Authorization', `Bearer ${s1Token}`);
+    assert.equal(sDashRes.status, 200);
+    assert.deepEqual(sDashRes.body.data.stats, {
+      totalSubmitted: 6,
+      underReview: 4,
+      assignedToWorker: 3,
+      routedToAdmin: 1,
+      resolved: 1,
+      rejected: 1,
+    });
+    assert.equal(sDashRes.body.data.recentComplaints.length, 5);
+    for (const item of sDashRes.body.data.recentComplaints) {
+      assert.equal(item.timer, undefined);
+      assert.equal(item.escalation, undefined);
+      assert.equal(item.rejectionReason, undefined);
+      assert.equal(item.worker?.email, undefined);
+    }
+    const sDashJson = JSON.stringify(sDashRes.body);
+    assert.equal(sDashJson.includes('Lab sink clogged'), false);
+    assert.equal(sDashJson.includes('private-hod@college.edu'), false);
+    assert.equal(sDashJson.includes('private-principal@college.edu'), false);
+
+    // Verify Worker 1 Overview
+    const wDashRes = await request(app)
+      .get('/api/v1/worker/dashboard')
+      .set('Authorization', `Bearer ${w1Token}`);
+    assert.equal(wDashRes.status, 200);
+    assert.deepEqual(wDashRes.body.data.stats, {
+      totalAssigned: 4,
+      open: 3,
+      withinDeadline: 1,
+      overdue: 2,
+      escalatedOpen: 1,
+      withoutDeadline: 0,
+      resolved: 1,
+      rejected: 0,
+      assignedRooms: 1,
+    });
+    assert.equal(wDashRes.body.data.responseWindowSeconds, 300);
+    assert.equal(wDashRes.body.data.assignedRooms.length, 1);
+    assert.equal(wDashRes.body.data.assignedRooms[0].id, r1Id);
+    assert.equal(wDashRes.body.data.assignedRooms[0].workerIds, undefined);
+    assert.equal(wDashRes.body.data.assignedRooms[0].adminId, undefined);
+    assert.equal(wDashRes.body.data.urgentComplaints.length, 3);
+    // Overdue issues ordered ahead of non-overdue i1Id
+    assert.equal(wDashRes.body.data.urgentComplaints[2].id, i1Id);
+    for (const item of wDashRes.body.data.urgentComplaints) {
+      assert.equal(item.escalation, undefined);
+      assert.equal(item.timer?.topDeadlineAt, undefined);
+      assert.equal(item.student?.email, undefined);
+    }
+    const wDashJson = JSON.stringify(wDashRes.body);
+    assert.equal(wDashJson.includes('Lab sink clogged'), false);
+    assert.equal(wDashJson.includes('private-hod@college.edu'), false);
+    assert.equal(wDashJson.includes('private-principal@college.edu'), false);
   });
 });

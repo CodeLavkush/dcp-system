@@ -1,20 +1,46 @@
+import { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import DashboardLayout from './components/DashboardLayout.jsx';
 import ProtectedRoute from './components/ProtectedRoute.jsx';
-import AdminDashboard from './pages/AdminDashboard.jsx';
-import AuthPage from './pages/AuthPage.jsx';
-import StudentDashboard from './pages/StudentDashboard.jsx';
-import WorkerDashboard from './pages/WorkerDashboard.jsx';
 import { AuthProvider, useAuth } from './store/AuthContext.jsx';
 import { ROLE_HOME_ROUTES } from './utils/constants.js';
+
+const AuthPage = lazy(() => import('./pages/AuthPage.jsx'));
+const AdminAuthPage = lazy(() => import('./pages/AdminAuthPage.jsx'));
+
+const AdminOverviewPage = lazy(() => import('./pages/AdminOverviewPage.jsx'));
+const AdminComplaintsPage = lazy(
+  () => import('./pages/AdminComplaintsPage.jsx')
+);
+const AdminWorkersPage = lazy(() => import('./pages/AdminWorkersPage.jsx'));
+const AdminRoomsPage = lazy(() => import('./pages/AdminRoomsPage.jsx'));
+const AdminEscalationPage = lazy(
+  () => import('./pages/AdminEscalationPage.jsx')
+);
+
+const StudentDashboard = lazy(() => import('./pages/StudentDashboard.jsx'));
+const StudentReportIssuePage = lazy(
+  () => import('./pages/StudentReportIssuePage.jsx')
+);
+const StudentComplaintsPage = lazy(
+  () => import('./pages/StudentComplaintsPage.jsx')
+);
+
+const WorkerOverviewPage = lazy(() => import('./pages/WorkerOverviewPage.jsx'));
+const WorkerDashboard = lazy(() => import('./pages/WorkerDashboard.jsx'));
+
+function PageLoader({ label = 'Loading...' }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
+      {label}
+    </div>
+  );
+}
 
 function RootRedirect() {
   const { user, loading } = useAuth();
   if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
-        Loading...
-      </div>
-    );
+    return <PageLoader />;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -26,35 +52,61 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<RootRedirect />} />
-          <Route path="/login" element={<AuthPage />} />
-          <Route
-            path="/student"
-            element={
-              <ProtectedRoute allowedRoles={['STUDENT']}>
-                <StudentDashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/worker"
-            element={
-              <ProtectedRoute allowedRoles={['WORKER']}>
-                <WorkerDashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/admin"
-            element={
-              <ProtectedRoute allowedRoles={['ADMIN']}>
-                <AdminDashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route path="/" element={<RootRedirect />} />
+            <Route path="/login" element={<AuthPage />} />
+            <Route path="/admin/login" element={<AdminAuthPage />} />
+
+            <Route
+              path="/student"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <DashboardLayout />
+                </ProtectedRoute>
+              }
+            >
+              <Route index element={<StudentDashboard />} />
+              <Route path="report-issue" element={<StudentReportIssuePage />} />
+              <Route path="my-complaints" element={<StudentComplaintsPage />} />
+              <Route path="*" element={<Navigate to="/student" replace />} />
+            </Route>
+
+            <Route
+              path="/worker"
+              element={
+                <ProtectedRoute allowedRoles={['WORKER']}>
+                  <DashboardLayout />
+                </ProtectedRoute>
+              }
+            >
+              <Route index element={<WorkerOverviewPage />} />
+              <Route path="complaints" element={<WorkerDashboard />} />
+              <Route path="*" element={<Navigate to="/worker" replace />} />
+            </Route>
+
+            <Route
+              path="/admin"
+              element={
+                <ProtectedRoute
+                  allowedRoles={['ADMIN']}
+                  unauthenticatedRedirect="/admin/login"
+                >
+                  <DashboardLayout />
+                </ProtectedRoute>
+              }
+            >
+              <Route index element={<AdminOverviewPage />} />
+              <Route path="complaints" element={<AdminComplaintsPage />} />
+              <Route path="workers" element={<AdminWorkersPage />} />
+              <Route path="rooms" element={<AdminRoomsPage />} />
+              <Route path="escalation" element={<AdminEscalationPage />} />
+              <Route path="*" element={<Navigate to="/admin" replace />} />
+            </Route>
+
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   );

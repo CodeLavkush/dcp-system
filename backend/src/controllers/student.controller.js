@@ -1,5 +1,6 @@
 import * as defaultIssueService from '../services/issue.service.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
+import { USER_ROLES } from '../utils/constants.js';
 
 function getIssueService(req) {
   return req.app?.locals?.services?.issue || defaultIssueService;
@@ -7,13 +8,23 @@ function getIssueService(req) {
 
 export async function listRooms(req, res) {
   const issueService = getIssueService(req);
-  const result = await issueService.listRooms(req.validated?.query || {});
+  const query = {
+    ...(req.validated?.query || {}),
+    ...(req.user?.role === USER_ROLES.ADMIN ? { adminId: req.user.id } : {}),
+  };
+  const result = await issueService.listRooms(query);
   return sendSuccess(res, 200, result, 'Rooms retrieved successfully');
 }
 
 export async function getRoomWorkers(req, res) {
   const issueService = getIssueService(req);
-  const result = await issueService.getRoomWorkers(req.validated.params.roomId);
+  const result = await issueService.getRoomWorkers(
+    req.validated.params.roomId,
+    {
+      adminId:
+        req.user?.role === USER_ROLES.ADMIN ? req.user.id : undefined,
+    }
+  );
   return sendSuccess(res, 200, result, 'Room workers retrieved successfully');
 }
 
@@ -24,6 +35,17 @@ export async function createIssue(req, res) {
     req.validated.body
   );
   return sendSuccess(res, 201, result, 'Complaint submitted successfully');
+}
+
+export async function getDashboard(req, res) {
+  const issueService = getIssueService(req);
+  const result = await issueService.getStudentDashboard(req.user.id);
+  return sendSuccess(
+    res,
+    200,
+    result,
+    'Student overview retrieved successfully'
+  );
 }
 
 export async function listMyIssues(req, res) {

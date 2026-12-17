@@ -12,6 +12,32 @@ const memoryMeta = new Map();
 const memoryHistory = new Map();
 const memoryEscalationLocks = new Set();
 
+const ATOMIC_META_MERGE_LUA = `
+local raw = redis.call('GET', KEYS[1])
+local base = raw and cjson.decode(raw) or cjson.decode(ARGV[3])
+local patch = cjson.decode(ARGV[1])
+if type(base['escalation']) ~= 'table' then
+  base['escalation'] = cjson.decode(ARGV[3])['escalation']
+end
+for k, v in pairs(patch) do
+  if k == 'escalation' and type(v) == 'table' then
+    for ek, ev in pairs(v) do
+      base['escalation'][ek] = ev
+    end
+  elseif k == 'timer' and type(v) == 'table' and type(base['timer']) == 'table' then
+    for tk, tv in pairs(v) do
+      base['timer'][tk] = tv
+    end
+  else
+    base[k] = v
+  end
+end
+base['updatedAt'] = ARGV[2]
+local encoded = cjson.encode(base)
+redis.call('SET', KEYS[1], encoded)
+return encoded
+`;
+
 function defaultMetadata() {
   return {
     workflowState: null,
@@ -21,6 +47,7 @@ function defaultMetadata() {
     adminRejectionReason: null,
     progressNote: null,
     resolutionNote: null,
+    timer: null,
     escalation: {
       middleSent: false,
       middleSentAt: null,
@@ -33,9 +60,28 @@ function defaultMetadata() {
 
 function mergeMetadata(existing, patch) {
   const base = existing || defaultMetadata();
+  let nextTimer = base.timer ?? null;
+  if (patch.timer !== undefined) {
+    if (patch.timer === null) {
+      nextTimer = null;
+    } else if (
+      typeof base.timer === 'object' &&
+      base.timer !== null &&
+      typeof patch.timer === 'object'
+    ) {
+      nextTimer = {
+        ...base.timer,
+        ...patch.timer,
+      };
+    } else {
+      nextTimer = patch.timer;
+    }
+  }
+
   return {
     ...base,
     ...patch,
+    timer: nextTimer,
     escalation: {
       ...base.escalation,
       ...(patch.escalation || {}),
@@ -95,13 +141,20 @@ export async function getManyIssueMetadata(issueIds) {
 }
 
 export async function updateIssueMetadata(issueId, patch) {
-  const existing = await getIssueMetadata(issueId);
-  const next = mergeMetadata(existing, patch);
-  memoryMeta.set(issueId, next);
+  const nowIso = new Date().toISOString();
 
   if (isRedisReady()) {
     try {
-      await getRedisClient().set(metaKey(issueId), JSON.stringify(next));
+      const encoded = await getRedisClient().eval(ATOMIC_META_MERGE_LUA, {
+        keys: [metaKey(issueId)],
+        arguments: [
+          JSON.stringify(patch),
+          nowIso,
+          JSON.stringify(defaultMetadata()),
+        ],
+      });
+      memoryMeta.delete(issueId);
+      return mergeMetadata(defaultMetadata(), JSON.parse(encoded));
     } catch (err) {
       logger.warn('Redis updateIssueMetadata failed; retained in memory', {
         issueId,
@@ -110,6 +163,9 @@ export async function updateIssueMetadata(issueId, patch) {
     }
   }
 
+  const existing = memoryMeta.get(issueId) || null;
+  const next = mergeMetadata(existing, patch);
+  memoryMeta.set(issueId, next);
   return next;
 }
 
@@ -125,13 +181,11 @@ export async function appendHistoryEvent(issueId, event) {
     createdAt: new Date().toISOString(),
   };
 
-  const list = memoryHistory.get(issueId) || [];
-  list.push(entry);
-  memoryHistory.set(issueId, list);
-
   if (isRedisReady()) {
     try {
       await getRedisClient().rPush(historyKey(issueId), JSON.stringify(entry));
+      memoryHistory.delete(issueId);
+      return entry;
     } catch (err) {
       logger.warn('Redis appendHistoryEvent failed; retained in memory', {
         issueId,
@@ -140,6 +194,9 @@ export async function appendHistoryEvent(issueId, event) {
     }
   }
 
+  const list = memoryHistory.get(issueId) || [];
+  list.push(entry);
+  memoryHistory.set(issueId, list);
   return entry;
 }
 
@@ -173,7 +230,7 @@ export async function claimEscalationLevel(issueId, level) {
     try {
       const res = await getRedisClient().set(lockId, '1', { NX: true });
       if (res === 'OK') {
-        memoryEscalationLocks.add(lockId);
+        memoryEscalationLocks.delete(lockId);
         return true;
       }
       return false;

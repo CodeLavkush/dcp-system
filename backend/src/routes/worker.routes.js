@@ -16,6 +16,8 @@ const router = Router();
 
 router.use(authenticate, requireRole(USER_ROLES.WORKER));
 
+router.get('/dashboard', workerController.getDashboard);
+
 router.get(
   '/issues',
   validate({ query: listWorkerIssuesQuerySchema }),

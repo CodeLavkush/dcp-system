@@ -42,7 +42,10 @@ export function errorHandler(err, req, res, _next) {
       statusCode = 400;
       message = 'Database request error';
     }
-  } else if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+  } else if (
+    err?.type === 'entity.parse.failed' ||
+    (err instanceof SyntaxError && err.status === 400 && 'body' in err)
+  ) {
     statusCode = 400;
     message = 'Invalid JSON request payload';
   }

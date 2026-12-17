@@ -11,11 +11,19 @@ export const authApi = {
     unwrap(apiClient.post('/auth/worker/login', payload)),
   adminLogin: (payload) =>
     unwrap(apiClient.post('/auth/admin/login', payload)),
-  logout: () => apiClient.post('/auth/logout').then((res) => res.data),
+  logout: (token) =>
+    apiClient
+      .post(
+        '/auth/logout',
+        undefined,
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      )
+      .then((res) => res.data),
   me: () => unwrap(apiClient.get('/auth/me')),
 };
 
 export const studentApi = {
+  getDashboard: () => unwrap(apiClient.get('/issues/my/dashboard')),
   listRooms: (params = {}) => unwrap(apiClient.get('/rooms', { params })),
   getRoomWorkers: (roomId) =>
     unwrap(apiClient.get(`/rooms/${roomId}/workers`)),
@@ -23,11 +31,10 @@ export const studentApi = {
   listMyIssues: (params = {}) =>
     unwrap(apiClient.get('/issues/my', { params })),
   getIssueById: (issueId) => unwrap(apiClient.get(`/issues/${issueId}`)),
-  getIssueHistory: (issueId) =>
-    unwrap(apiClient.get(`/issues/${issueId}/history`)),
 };
 
 export const workerApi = {
+  getDashboard: () => unwrap(apiClient.get('/worker/dashboard')),
   listIssues: (params = {}) =>
     unwrap(apiClient.get('/worker/issues', { params })),
   getIssueById: (issueId) =>
@@ -80,7 +87,7 @@ export const uploadApi = {
     }
     return unwrap(
       apiClient.post('/uploads/issues', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+        headers: { 'Content-Type': undefined },
       })
     );
   },

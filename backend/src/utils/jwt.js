@@ -16,6 +16,7 @@ export function signAccessToken(payload) {
   };
 
   const token = jwt.sign(tokenPayload, env.JWT_SECRET, {
+    algorithm: 'HS256',
     expiresIn: env.JWT_EXPIRES_IN,
     issuer: 'dcp-api',
   });
@@ -25,6 +26,7 @@ export function signAccessToken(payload) {
 
 export function verifyAccessToken(token) {
   return jwt.verify(token, env.JWT_SECRET, {
+    algorithms: ['HS256'],
     issuer: 'dcp-api',
   });
 }

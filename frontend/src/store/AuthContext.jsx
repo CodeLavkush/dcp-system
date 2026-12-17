@@ -6,7 +6,7 @@ import {
   useMemo,
   useState,
 } from 'react';
-import { TOKEN_STORAGE_KEY } from '../api/client.js';
+import { AUTH_EXPIRED_EVENT, TOKEN_STORAGE_KEY } from '../api/client.js';
 import { authApi } from '../api/endpoints.js';
 
 const AuthContext = createContext(null);
@@ -50,8 +50,10 @@ export function AuthProvider({ children }) {
         if (active) setUser(data.user || null);
       })
       .catch(() => {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
-        if (active) setUser(null);
+        if (active) {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+          setUser(null);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -62,6 +64,34 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      setUser(null);
+      setLoading(false);
+    };
+
+    const handleStorageChange = (event) => {
+      if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) {
+        return;
+      }
+      if (!event.newValue) {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
+      loadSession();
+    };
+
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    window.addEventListener('storage', handleStorageChange);
+
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [loadSession]);
+
   const establishSession = useCallback((authResult) => {
     if (authResult?.accessToken) {
       localStorage.setItem(TOKEN_STORAGE_KEY, authResult.accessToken);
@@ -70,13 +100,13 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
+    const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    setUser(null);
     try {
-      await authApi.logout();
+      await authApi.logout(token);
     } catch {
-      // Clear local session even if server token already expired
-    } finally {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      setUser(null);
+      // Ignore network/expired token errors on logout
     }
   }, []);
 
