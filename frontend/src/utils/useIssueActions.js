@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi, workerApi } from '../api/endpoints.js';
+import { useToast } from '../store/ToastContext.jsx';
 import { WORKER_PROGRESS_STATES } from './constants.js';
-import { getApiErrorMessage } from './formatters.js';
 
 const MAX_SETTIMEOUT_DELAY_MS = 2_147_483_647;
 
@@ -98,6 +98,7 @@ export function useIssueActions({
   onError,
   onClearBanner,
 }) {
+  const { toast } = useToast();
   const [busyIssueId, setBusyIssueId] = useState('');
   const [activeForm, setActiveForm] = useState({ issueId: '', mode: '' });
   const [progressState, setProgressState] = useState('IN_PROGRESS');
@@ -139,14 +140,18 @@ export function useIssueActions({
         if (resetForm) {
           closeForm();
         }
+        toast.success(successMessage);
         await onSuccess?.(successMessage);
       } catch (err) {
-        onError?.(getApiErrorMessage(err, 'Action failed'));
+        const errorMessage = toast.apiError(err, 'Action failed');
+        if (errorMessage) {
+          onError?.(errorMessage);
+        }
       } finally {
         setBusyIssueId('');
       }
     },
-    [closeForm, onClearBanner, onError, onSuccess]
+    [closeForm, onClearBanner, onError, onSuccess, toast]
   );
 
   const handleAccept = useCallback(
@@ -209,7 +214,9 @@ export function useIssueActions({
       e.preventDefault();
       const trimmedReason = rejectReason.trim();
       if (trimmedReason.length < 3) {
-        onError?.('Rejection reason must be at least 3 characters.');
+        const validationMessage = 'Rejection reason must be at least 3 characters.';
+        toast.error(validationMessage);
+        onError?.(validationMessage);
         return;
       }
 
@@ -229,7 +236,7 @@ export function useIssueActions({
         );
       }
     },
-    [onError, rejectReason, role, runMutation]
+    [onError, rejectReason, role, runMutation, toast]
   );
 
   return {

@@ -6,14 +6,13 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import PageHeader from '../components/PageHeader.jsx';
-import {
-  formatDurationSeconds,
-  getApiErrorMessage,
-} from '../utils/formatters.js';
+import { useToast } from '../store/ToastContext.jsx';
+import { formatDurationSeconds } from '../utils/formatters.js';
 
 export default function AdminEscalationPage() {
+  const { toast } = useToast();
+
   const [escConfigured, setEscConfigured] = useState(false);
   const [escForm, setEscForm] = useState({
     middleLevel: '',
@@ -22,7 +21,6 @@ export default function AdminEscalationPage() {
   });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
 
   const loadEscalationConfig = useCallback(async () => {
     setLoading(true);
@@ -41,17 +39,11 @@ export default function AdminEscalationPage() {
         setEscConfigured(false);
       }
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(
-          err,
-          'Failed to load escalation configuration'
-        ),
-      });
+      toast.apiError(err, 'Failed to load escalation configuration');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -74,13 +66,7 @@ export default function AdminEscalationPage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(
-              err,
-              'Failed to load escalation configuration'
-            ),
-          });
+          toast.apiError(err, 'Failed to load escalation configuration');
         }
       })
       .finally(() => {
@@ -90,11 +76,10 @@ export default function AdminEscalationPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [toast]);
 
   const handleSaveEscalationConfig = async (e) => {
     e.preventDefault();
-    setBanner({ type: 'error', message: '' });
     setBusy(true);
     try {
       await adminApi.upsertEscalationConfig({
@@ -103,15 +88,9 @@ export default function AdminEscalationPage() {
         issueDuration: Number(escForm.issueDuration),
       });
       setEscConfigured(true);
-      setBanner({
-        type: 'success',
-        message: 'Escalation configuration saved.',
-      });
+      toast.success('Escalation configuration saved.');
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to save escalation config'),
-      });
+      toast.apiError(err, 'Failed to save escalation config');
     } finally {
       setBusy(false);
     }
@@ -133,12 +112,6 @@ export default function AdminEscalationPage() {
             <span>Refresh</span>
           </button>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       <section className="max-w-xl rounded-xl border border-slate-200 bg-white p-4 sm:p-5">

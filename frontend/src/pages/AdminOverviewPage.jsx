@@ -8,7 +8,6 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import {
   IssueActionButtons,
   IssueActionForm,
@@ -18,20 +17,18 @@ import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import StatCardsGrid from '../components/StatCardsGrid.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
-import {
-  formatDurationSeconds,
-  getApiErrorMessage,
-} from '../utils/formatters.js';
+import { useToast } from '../store/ToastContext.jsx';
+import { formatDurationSeconds } from '../utils/formatters.js';
 import { useIssueActions } from '../utils/useIssueActions.js';
 
 export default function AdminOverviewPage() {
   const { user } = useAuth();
+  const { toast } = useToast();
 
   const [stats, setStats] = useState(null);
   const [escalationConfig, setEscalationConfig] = useState(null);
   const [escalatedIssues, setEscalatedIssues] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
 
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -44,14 +41,11 @@ export default function AdminOverviewPage() {
       setEscalationConfig(dashData.escalationConfig || null);
       setEscalatedIssues(dashData.escalatedIssues || []);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load admin overview'),
-      });
+      toast.apiError(err, 'Failed to load admin overview');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -65,10 +59,7 @@ export default function AdminOverviewPage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(err, 'Failed to load admin overview'),
-          });
+          toast.apiError(err, 'Failed to load admin overview');
         }
       })
       .finally(() => {
@@ -78,29 +69,11 @@ export default function AdminOverviewPage() {
     return () => {
       active = false;
     };
-  }, []);
-
-  const clearBanner = useCallback(
-    () => setBanner({ type: 'error', message: '' }),
-    []
-  );
-  const handleActionSuccess = useCallback(
-    async (message) => {
-      setBanner({ type: 'success', message });
-      await loadOverview();
-    },
-    [loadOverview]
-  );
-  const handleActionError = useCallback(
-    (message) => setBanner({ type: 'error', message }),
-    []
-  );
+  }, [toast]);
 
   const issueActions = useIssueActions({
     role: 'ADMIN',
-    onSuccess: handleActionSuccess,
-    onError: handleActionError,
-    onClearBanner: clearBanner,
+    onSuccess: loadOverview,
   });
 
   const openDetail = async (issueId) => {
@@ -110,10 +83,7 @@ export default function AdminOverviewPage() {
       const detail = await adminApi.getIssueById(issueId);
       setDetailIssue(detail);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load complaint details'),
-      });
+      toast.apiError(err, 'Failed to load complaint details');
     } finally {
       setDetailLoading(false);
     }
@@ -135,12 +105,6 @@ export default function AdminOverviewPage() {
             <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
           </button>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       {!loading && !escalationConfig && (

@@ -10,13 +10,15 @@ import { useCallback, useEffect, useState } from 'react';
 import { adminApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
 import PageHeader from '../components/PageHeader.jsx';
+import { useToast } from '../store/ToastContext.jsx';
 import { WORKER_ROLES } from '../utils/constants.js';
-import { getApiErrorMessage } from '../utils/formatters.js';
 
 export default function AdminWorkersPage() {
+  const { toast } = useToast();
+
   const [workers, setWorkers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
+  const [formError, setFormError] = useState('');
   const [busyKey, setBusyKey] = useState('');
 
   const [workerForm, setWorkerForm] = useState({
@@ -41,14 +43,11 @@ export default function AdminWorkersPage() {
       const workersData = await adminApi.listWorkers();
       setWorkers(workersData.workers || []);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load workers'),
-      });
+      toast.apiError(err, 'Failed to load workers');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -60,10 +59,7 @@ export default function AdminWorkersPage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(err, 'Failed to load workers'),
-          });
+          toast.apiError(err, 'Failed to load workers');
         }
       })
       .finally(() => {
@@ -73,17 +69,14 @@ export default function AdminWorkersPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [toast]);
 
   const handleCreateWorker = async (e) => {
     e.preventDefault();
-    setBanner({ type: 'error', message: '' });
+    setFormError('');
 
     if (!workerForm.firstName.trim() || !workerForm.lastName.trim()) {
-      setBanner({
-        type: 'error',
-        message: 'Worker first name and last name are required.',
-      });
+      setFormError('Worker first name and last name are required.');
       return;
     }
 
@@ -103,19 +96,17 @@ export default function AdminWorkersPage() {
         password: '',
         role: 'ELECTRICIAN',
       });
-      setBanner({ type: 'success', message: 'Worker added successfully.' });
+      toast.success('Worker added successfully.');
       await loadWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to add worker'),
-      });
+      toast.apiError(err, 'Failed to add worker');
     } finally {
       setBusyKey('');
     }
   };
 
   const startEditingWorker = (worker) => {
+    setFormError('');
     if (editingWorkerId === worker.id) {
       setEditingWorkerId('');
       return;
@@ -132,13 +123,10 @@ export default function AdminWorkersPage() {
 
   const handleUpdateWorker = async (e, workerId) => {
     e.preventDefault();
-    setBanner({ type: 'error', message: '' });
+    setFormError('');
 
     if (!editWorkerForm.firstName.trim() || !editWorkerForm.lastName.trim()) {
-      setBanner({
-        type: 'error',
-        message: 'Worker first name and last name are required.',
-      });
+      setFormError('Worker first name and last name are required.');
       return;
     }
 
@@ -154,13 +142,10 @@ export default function AdminWorkersPage() {
           : {}),
       });
       setEditingWorkerId('');
-      setBanner({ type: 'success', message: 'Worker updated successfully.' });
+      toast.success('Worker updated successfully.');
       await loadWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to update worker'),
-      });
+      toast.apiError(err, 'Failed to update worker');
     } finally {
       setBusyKey('');
     }
@@ -172,20 +157,17 @@ export default function AdminWorkersPage() {
     );
     if (!confirmed) return;
 
-    setBanner({ type: 'error', message: '' });
+    setFormError('');
     setBusyKey(`worker-${worker.id}`);
     try {
       await adminApi.deleteWorker(worker.id);
       if (editingWorkerId === worker.id) {
         setEditingWorkerId('');
       }
-      setBanner({ type: 'success', message: 'Worker removed.' });
+      toast.success('Worker removed.');
       await loadWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to remove worker'),
-      });
+      toast.apiError(err, 'Failed to remove worker');
     } finally {
       setBusyKey('');
     }
@@ -210,9 +192,8 @@ export default function AdminWorkersPage() {
       />
 
       <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
+        message={formError}
+        onDismiss={() => setFormError('')}
       />
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">

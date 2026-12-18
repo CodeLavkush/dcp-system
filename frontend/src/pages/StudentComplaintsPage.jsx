@@ -2,19 +2,19 @@ import { faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { studentApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
+import { useToast } from '../store/ToastContext.jsx';
 import { ISSUE_STATUSES } from '../utils/constants.js';
-import { getApiErrorMessage } from '../utils/formatters.js';
 
 const PAGE_LIMIT = 20;
 
 export default function StudentComplaintsPage() {
   const { user } = useAuth();
+  const { toast } = useToast();
 
   const [issues, setIssues] = useState([]);
   const [pagination, setPagination] = useState(null);
@@ -22,7 +22,6 @@ export default function StudentComplaintsPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [loadingIssues, setLoadingIssues] = useState(true);
 
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -37,14 +36,11 @@ export default function StudentComplaintsPage() {
       setIssues(data.items || []);
       setPagination(data.pagination || null);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load your complaints'),
-      });
+      toast.apiError(err, 'Failed to load your complaints');
     } finally {
       setLoadingIssues(false);
     }
-  }, [statusFilter, page]);
+  }, [statusFilter, page, toast]);
 
   useEffect(() => {
     let active = true;
@@ -61,10 +57,7 @@ export default function StudentComplaintsPage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(err, 'Failed to load your complaints'),
-          });
+          toast.apiError(err, 'Failed to load your complaints');
         }
       })
       .finally(() => {
@@ -74,7 +67,7 @@ export default function StudentComplaintsPage() {
     return () => {
       active = false;
     };
-  }, [statusFilter, page]);
+  }, [statusFilter, page, toast]);
 
   const openIssueDetail = async (issueId) => {
     setDetailLoading(true);
@@ -83,10 +76,7 @@ export default function StudentComplaintsPage() {
       const detail = await studentApi.getIssueById(issueId);
       setDetailIssue(detail);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load complaint details'),
-      });
+      toast.apiError(err, 'Failed to load complaint details');
     } finally {
       setDetailLoading(false);
     }
@@ -134,12 +124,6 @@ export default function StudentComplaintsPage() {
             </button>
           </>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">

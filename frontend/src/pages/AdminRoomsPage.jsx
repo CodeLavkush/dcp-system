@@ -9,16 +9,17 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import PageHeader from '../components/PageHeader.jsx';
+import { useToast } from '../store/ToastContext.jsx';
 import { BUILDING_TYPES, ROOM_TYPES } from '../utils/constants.js';
-import { formatRoomLabel, getApiErrorMessage } from '../utils/formatters.js';
+import { formatRoomLabel } from '../utils/formatters.js';
 
 export default function AdminRoomsPage() {
+  const { toast } = useToast();
+
   const [rooms, setRooms] = useState([]);
   const [workers, setWorkers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
   const [busyKey, setBusyKey] = useState('');
 
   const [roomForm, setRoomForm] = useState({
@@ -47,14 +48,11 @@ export default function AdminRoomsPage() {
       setRooms(roomsData.rooms || []);
       setWorkers(workersData.workers || []);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load rooms and workers'),
-      });
+      toast.apiError(err, 'Failed to load rooms and workers');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -66,13 +64,7 @@ export default function AdminRoomsPage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(
-              err,
-              'Failed to load rooms and workers'
-            ),
-          });
+          toast.apiError(err, 'Failed to load rooms and workers');
         }
       })
       .finally(() => {
@@ -82,11 +74,10 @@ export default function AdminRoomsPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [toast]);
 
   const handleCreateRoom = async (e) => {
     e.preventDefault();
-    setBanner({ type: 'error', message: '' });
     setBusyKey('create-room');
     try {
       await adminApi.createRoom({
@@ -101,13 +92,10 @@ export default function AdminRoomsPage() {
         floorNo: '1',
         buildingType: 'NEW',
       });
-      setBanner({ type: 'success', message: 'Room created successfully.' });
+      toast.success('Room created successfully.');
       await loadRoomsAndWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to create room'),
-      });
+      toast.apiError(err, 'Failed to create room');
     } finally {
       setBusyKey('');
     }
@@ -133,7 +121,6 @@ export default function AdminRoomsPage() {
 
   const handleUpdateRoom = async (e, roomId) => {
     e.preventDefault();
-    setBanner({ type: 'error', message: '' });
     setBusyKey(`room-${roomId}`);
     try {
       await adminApi.updateRoom(roomId, {
@@ -143,13 +130,10 @@ export default function AdminRoomsPage() {
         buildingType: editRoomForm.buildingType || null,
       });
       setEditingRoomId('');
-      setBanner({ type: 'success', message: 'Room updated successfully.' });
+      toast.success('Room updated successfully.');
       await loadRoomsAndWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to update room'),
-      });
+      toast.apiError(err, 'Failed to update room');
     } finally {
       setBusyKey('');
     }
@@ -161,7 +145,6 @@ export default function AdminRoomsPage() {
     );
     if (!confirmed) return;
 
-    setBanner({ type: 'error', message: '' });
     setBusyKey(`room-${room.id}`);
     try {
       await adminApi.deleteRoom(room.id);
@@ -172,13 +155,10 @@ export default function AdminRoomsPage() {
         setEditingRoomWorkersId('');
         setSelectedRoomWorkerIds([]);
       }
-      setBanner({ type: 'success', message: 'Room deleted.' });
+      toast.success('Room deleted.');
       await loadRoomsAndWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to delete room'),
-      });
+      toast.apiError(err, 'Failed to delete room');
     } finally {
       setBusyKey('');
     }
@@ -193,21 +173,14 @@ export default function AdminRoomsPage() {
   };
 
   const saveRoomWorkers = async (roomId) => {
-    setBanner({ type: 'error', message: '' });
     setBusyKey(`room-workers-${roomId}`);
     try {
       await adminApi.setRoomWorkers(roomId, selectedRoomWorkerIds);
       setEditingRoomWorkersId('');
-      setBanner({
-        type: 'success',
-        message: 'Room worker assignments updated.',
-      });
+      toast.success('Room worker assignments updated.');
       await loadRoomsAndWorkers();
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to update room workers'),
-      });
+      toast.apiError(err, 'Failed to update room workers');
     } finally {
       setBusyKey('');
     }
@@ -229,12 +202,6 @@ export default function AdminRoomsPage() {
             <span>Refresh</span>
           </button>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
