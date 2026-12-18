@@ -10,6 +10,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { workerApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
+import {
+  IssueActionButtons,
+  IssueActionForm,
+} from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
@@ -20,6 +24,7 @@ import {
   formatRoomLabel,
   getApiErrorMessage,
 } from '../utils/formatters.js';
+import { useIssueActions } from '../utils/useIssueActions.js';
 
 export default function WorkerOverviewPage() {
   const { user } = useAuth();
@@ -79,6 +84,29 @@ export default function WorkerOverviewPage() {
       active = false;
     };
   }, []);
+
+  const clearBanner = useCallback(
+    () => setBanner({ type: 'error', message: '' }),
+    []
+  );
+  const handleActionSuccess = useCallback(
+    async (message) => {
+      setBanner({ type: 'success', message });
+      await loadOverview();
+    },
+    [loadOverview]
+  );
+  const handleActionError = useCallback(
+    (message) => setBanner({ type: 'error', message }),
+    []
+  );
+
+  const issueActions = useIssueActions({
+    role: 'WORKER',
+    onSuccess: handleActionSuccess,
+    onError: handleActionError,
+    onClearBanner: clearBanner,
+  });
 
   const openDetail = async (issueId) => {
     setDetailLoading(true);
@@ -289,8 +317,23 @@ export default function WorkerOverviewPage() {
                 viewerRole={user?.role}
                 showTimer
                 showDescription
+                showProgress
                 showImage
                 onOpenDetail={openDetail}
+                footerActions={
+                  <IssueActionButtons
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
+                belowFooter={
+                  <IssueActionForm
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
               />
             ))}
           </div>

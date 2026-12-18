@@ -9,6 +9,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
+import {
+  IssueActionButtons,
+  IssueActionForm,
+} from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
@@ -18,6 +22,7 @@ import {
   formatDurationSeconds,
   getApiErrorMessage,
 } from '../utils/formatters.js';
+import { useIssueActions } from '../utils/useIssueActions.js';
 
 export default function AdminOverviewPage() {
   const { user } = useAuth();
@@ -74,6 +79,29 @@ export default function AdminOverviewPage() {
       active = false;
     };
   }, []);
+
+  const clearBanner = useCallback(
+    () => setBanner({ type: 'error', message: '' }),
+    []
+  );
+  const handleActionSuccess = useCallback(
+    async (message) => {
+      setBanner({ type: 'success', message });
+      await loadOverview();
+    },
+    [loadOverview]
+  );
+  const handleActionError = useCallback(
+    (message) => setBanner({ type: 'error', message }),
+    []
+  );
+
+  const issueActions = useIssueActions({
+    role: 'ADMIN',
+    onSuccess: handleActionSuccess,
+    onError: handleActionError,
+    onClearBanner: clearBanner,
+  });
 
   const openDetail = async (issueId) => {
     setDetailLoading(true);
@@ -202,7 +230,22 @@ export default function AdminOverviewPage() {
                 issue={issue}
                 viewerRole={user?.role}
                 showTimer
+                showProgress
                 onOpenDetail={openDetail}
+                footerActions={
+                  <IssueActionButtons
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
+                belowFooter={
+                  <IssueActionForm
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
               />
             ))}
           </div>

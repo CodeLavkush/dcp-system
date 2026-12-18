@@ -13,6 +13,7 @@ import {
   formatIssue,
   formatRoom,
   formatWorker,
+  isIssueEscalatedForRole,
   STUDENT_SAFE_SELECT,
   STUDENT_WORKER_VIEW_SELECT,
   WORKER_PUBLIC_SELECT,
@@ -114,6 +115,17 @@ function buildIssueTimer(durationSeconds, startedAtDate = new Date()) {
   };
 }
 
+async function assertIssueNotEscalatedForActor(issue, metadataSvc, actorRole) {
+  const currentMeta = await metadataSvc.getIssueMetadata(issue.id);
+  if (isIssueEscalatedForRole(issue, currentMeta, actorRole)) {
+    throw new ApiError(
+      400,
+      'Action is not allowed because this complaint has already been escalated'
+    );
+  }
+  return currentMeta;
+}
+
 async function resolveIssueInternal(
   { issue, actorRole, actorId, resolutionNote },
   { db, metadata, queues }
@@ -124,6 +136,8 @@ async function resolveIssueInternal(
       `Cannot resolve issue because current status is ${issue.status}`
     );
   }
+
+  await assertIssueNotEscalatedForActor(issue, metadata, actorRole);
 
   const updated = await db.$transaction(async (tx) => {
     const where = {
@@ -867,6 +881,8 @@ export async function acceptWorkerIssue(workerId, issueId, payload = {}, deps = 
     );
   }
 
+  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.WORKER);
+
   const nextMeta = await metadata.updateIssueMetadata(issue.id, {
     workflowState: WORKFLOW_STATES.ACCEPTED,
     ...(payload.note ? { progressNote: payload.note } : {}),
@@ -895,6 +911,8 @@ export async function rejectWorkerIssue(workerId, issueId, payload, deps = {}) {
       `Cannot reject complaint because current status is ${issue.status}`
     );
   }
+
+  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.WORKER);
 
   const workerName = issue.worker
     ? `${issue.worker.first_name} ${issue.worker.last_name}`.trim()
@@ -996,6 +1014,8 @@ export async function updateWorkerIssueStatus(
       `Cannot update progress because current status is ${issue.status}`
     );
   }
+
+  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.WORKER);
 
   const nextMeta = await metadata.updateIssueMetadata(issue.id, {
     workflowState: payload.status,
@@ -1202,6 +1222,8 @@ export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
       `Cannot reject complaint because current status is ${issue.status}`
     );
   }
+
+  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.ADMIN);
 
   const updated = await db.$transaction(async (tx) => {
     const result = await tx.issue.updateMany({

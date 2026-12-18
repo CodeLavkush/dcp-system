@@ -163,7 +163,76 @@ export function deriveDefaultWorkflowState(issue) {
     : WORKFLOW_STATES.ROUTED_TO_ADMIN;
 }
 
-function formatTimerForRole(issue, metadata, viewerRole) {
+export function isWorkerEscalated(issue, metadata = null, nowMs = Date.now()) {
+  if (!issue) return false;
+  const escalation = metadata?.escalation || {};
+  if (escalation.middleSent || escalation.topSent) {
+    return true;
+  }
+
+  const isClosed = issue.status === 'RESOLVED' || issue.status === 'REJECTED';
+  const rawTimer = metadata?.timer;
+  const durationSeconds = Number(rawTimer?.durationSeconds);
+  if (
+    !isClosed &&
+    rawTimer &&
+    Number.isFinite(durationSeconds) &&
+    durationSeconds > 0
+  ) {
+    const middleMs = Date.parse(rawTimer.middleDeadlineAt);
+    if (Number.isFinite(middleMs) && nowMs >= middleMs) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isTopEscalated(issue, metadata = null, nowMs = Date.now()) {
+  if (!issue) return false;
+  const escalation = metadata?.escalation || {};
+  if (escalation.topSent) {
+    return true;
+  }
+
+  const isClosed = issue.status === 'RESOLVED' || issue.status === 'REJECTED';
+  const rawTimer = metadata?.timer;
+  const durationSeconds = Number(rawTimer?.durationSeconds);
+  if (
+    !isClosed &&
+    rawTimer &&
+    Number.isFinite(durationSeconds) &&
+    durationSeconds > 0
+  ) {
+    const topMs = Date.parse(rawTimer.topDeadlineAt);
+    if (Number.isFinite(topMs) && nowMs >= topMs) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isIssueEscalatedForRole(
+  issue,
+  metadata = null,
+  role = USER_ROLES.ADMIN,
+  nowMs = Date.now()
+) {
+  if (role === USER_ROLES.ADMIN) {
+    return isTopEscalated(issue, metadata, nowMs);
+  }
+  if (role === USER_ROLES.WORKER) {
+    return isWorkerEscalated(issue, metadata, nowMs);
+  }
+  return false;
+}
+
+export function isIssueEscalated(issue, metadata = null, nowMs = Date.now()) {
+  return isWorkerEscalated(issue, metadata, nowMs);
+}
+
+function formatTimerForRole(issue, metadata, viewerRole, nowMs = Date.now()) {
   if (viewerRole !== USER_ROLES.ADMIN && viewerRole !== USER_ROLES.WORKER) {
     return undefined;
   }
@@ -174,22 +243,10 @@ function formatTimerForRole(issue, metadata, viewerRole) {
     return null;
   }
 
-  const nowMs = Date.now();
   const isClosed = issue.status === 'RESOLVED' || issue.status === 'REJECTED';
-  const escalation = metadata?.escalation || {};
-  const middleMs = Date.parse(rawTimer.middleDeadlineAt);
-  const topMs = Date.parse(rawTimer.topDeadlineAt);
 
-  const escalated = Boolean(
-    escalation.middleSent ||
-      escalation.topSent ||
-      (!isClosed && Number.isFinite(middleMs) && nowMs >= middleMs)
-  );
-
-  const topEscalated = Boolean(
-    escalation.topSent ||
-      (!isClosed && Number.isFinite(topMs) && nowMs >= topMs)
-  );
+  const escalated = isWorkerEscalated(issue, metadata, nowMs);
+  const topEscalated = isTopEscalated(issue, metadata, nowMs);
 
   const isAdmin = viewerRole === USER_ROLES.ADMIN;
 
@@ -210,6 +267,7 @@ export function formatIssue(issue, metadata = null, options = {}) {
   const viewerRole = options.viewerRole || USER_ROLES.ADMIN;
   const isAdmin = viewerRole === USER_ROLES.ADMIN;
   const isStudent = viewerRole === USER_ROLES.STUDENT;
+  const nowMs = Date.now();
 
   const escalation = metadata?.escalation || {
     middleSent: false,
@@ -217,7 +275,9 @@ export function formatIssue(issue, metadata = null, options = {}) {
     topSent: false,
     topSentAt: null,
   };
-  const formattedTimer = formatTimerForRole(issue, metadata, viewerRole);
+  const formattedTimer = formatTimerForRole(issue, metadata, viewerRole, nowMs);
+  const workerEscalatedState = isWorkerEscalated(issue, metadata, nowMs);
+  const topEscalatedState = isTopEscalated(issue, metadata, nowMs);
 
   const formattedRoom =
     issue.room !== undefined
@@ -254,6 +314,8 @@ export function formatIssue(issue, metadata = null, options = {}) {
     progressNote: metadata?.progressNote ?? null,
     resolutionNote: metadata?.resolutionNote ?? null,
     ...(formattedTimer !== undefined ? { timer: formattedTimer } : {}),
+    ...(!isStudent ? { isEscalated: workerEscalatedState } : {}),
+    ...(isAdmin ? { isTopEscalated: topEscalatedState } : {}),
     ...(isAdmin ? { escalation } : {}),
     ...(formattedRoom !== undefined ? { room: formattedRoom } : {}),
     ...(formattedWorker !== undefined ? { worker: formattedWorker } : {}),
