@@ -9,11 +9,13 @@ import { Link } from 'react-router-dom';
 import { studentApi, uploadApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
 import PageHeader from '../components/PageHeader.jsx';
+import { useToast } from '../store/ToastContext.jsx';
 import { formatRoomLabel, getApiErrorMessage } from '../utils/formatters.js';
 
 const MAX_CLIENT_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 export default function StudentReportIssuePage() {
+  const { toast } = useToast();
   const fileInputRef = useRef(null);
 
   const [rooms, setRooms] = useState([]);
@@ -30,7 +32,7 @@ export default function StudentReportIssuePage() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
+  const [formError, setFormError] = useState('');
 
   const clearFileInput = () => {
     if (fileInputRef.current) {
@@ -49,16 +51,13 @@ export default function StudentReportIssuePage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(err, 'Failed to load rooms'),
-          });
+          toast.apiError(err, 'Failed to load rooms');
         }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [toast]);
 
   const loadRoomWorkers = async (roomId) => {
     setSelectedWorkerId('');
@@ -73,7 +72,7 @@ export default function StudentReportIssuePage() {
     } catch (err) {
       const msg = getApiErrorMessage(err, 'Failed to load room workers');
       setWorkersError(msg);
-      setBanner({ type: 'error', message: msg });
+      toast.apiError(err, 'Failed to load room workers');
     } finally {
       setWorkersLoading(false);
     }
@@ -91,25 +90,19 @@ export default function StudentReportIssuePage() {
     if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
       clearFileInput();
       setUploadedImage(null);
-      setBanner({
-        type: 'error',
-        message: 'Image exceeds the 10 MB maximum upload limit.',
-      });
+      setFormError('Image exceeds the 10 MB maximum upload limit.');
       return;
     }
 
     setUploadingImage(true);
-    setBanner({ type: 'error', message: '' });
+    setFormError('');
     try {
       const uploaded = await uploadApi.uploadIssueImage(file);
       setUploadedImage(uploaded);
     } catch (err) {
       setUploadedImage(null);
       clearFileInput();
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Image upload failed'),
-      });
+      toast.apiError(err, 'Image upload failed');
     } finally {
       setUploadingImage(false);
     }
@@ -122,21 +115,15 @@ export default function StudentReportIssuePage() {
 
   const handleCreateIssue = async (e) => {
     e.preventDefault();
-    setBanner({ type: 'error', message: '' });
+    setFormError('');
 
     const trimmedTitle = title.trim();
     if (trimmedTitle.length < 3) {
-      setBanner({
-        type: 'error',
-        message: 'Complaint title must be at least 3 characters.',
-      });
+      setFormError('Complaint title must be at least 3 characters.');
       return;
     }
     if (workersError) {
-      setBanner({
-        type: 'error',
-        message: 'Please retry loading room workers before submitting.',
-      });
+      setFormError('Please retry loading room workers before submitting.');
       return;
     }
 
@@ -167,18 +154,13 @@ export default function StudentReportIssuePage() {
       setUploadedImage(null);
       clearFileInput();
 
-      setBanner({
-        type: 'success',
-        message:
-          created.routedTo === 'ADMIN'
-            ? 'Complaint submitted and routed directly to Admin (no worker available).'
-            : 'Complaint submitted and assigned worker notified.',
-      });
+      toast.success(
+        created.routedTo === 'ADMIN'
+          ? 'Complaint submitted and routed directly to Admin (no worker available).'
+          : 'Complaint submitted and assigned worker notified.'
+      );
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to submit complaint'),
-      });
+      toast.apiError(err, 'Failed to submit complaint');
     } finally {
       setSubmitting(false);
     }
@@ -200,9 +182,8 @@ export default function StudentReportIssuePage() {
       />
 
       <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
+        message={formError}
+        onDismiss={() => setFormError('')}
       />
 
       <section className="max-w-2xl rounded-xl border border-slate-200 bg-white p-4 sm:p-5">

@@ -3,7 +3,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { authApi } from '../api/endpoints.js';
-import { getApiErrorMessage } from '../utils/formatters.js';
+import { useToast } from '../store/ToastContext.jsx';
 import { lockBodyScroll } from '../utils/scrollLock.js';
 
 function getInitials(profile) {
@@ -33,9 +33,9 @@ function ProfileField({ label, value, mono = false }) {
 }
 
 export default function ProfileModal({ initialUser, onClose }) {
+  const { toast } = useToast();
   const [profile, setProfile] = useState(initialUser);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -49,7 +49,9 @@ export default function ProfileModal({ initialUser, onClose }) {
       })
       .catch((err) => {
         if (active) {
-          setError(getApiErrorMessage(err, 'Failed to refresh profile'));
+          toast.apiError(err, 'Failed to refresh profile', {
+            dedupeKey: 'profile-refresh-error',
+          });
         }
       })
       .finally(() => {
@@ -59,7 +61,7 @@ export default function ProfileModal({ initialUser, onClose }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     const unlock = lockBodyScroll();
@@ -77,18 +79,19 @@ export default function ProfileModal({ initialUser, onClose }) {
 
   const handleRefresh = useCallback(async () => {
     setLoading(true);
-    setError('');
     try {
       const data = await authApi.me();
       if (data?.user) {
         setProfile(data.user);
       }
     } catch (err) {
-      setError(getApiErrorMessage(err, 'Failed to refresh profile'));
+      toast.apiError(err, 'Failed to refresh profile', {
+        dedupeKey: 'profile-refresh-error',
+      });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   const role = profile?.role || '';
   const fullName =
@@ -134,15 +137,6 @@ export default function ProfileModal({ initialUser, onClose }) {
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-5">
-          {error && (
-            <div
-              role="alert"
-              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
-            >
-              {error}
-            </div>
-          )}
-
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:gap-3.5 sm:p-4">
             <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-slate-900 text-sm font-semibold text-white">
               {getInitials(profile)}

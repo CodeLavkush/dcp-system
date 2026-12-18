@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { AUTH_EXPIRED_EVENT, TOKEN_STORAGE_KEY } from '../api/client.js';
 import { authApi } from '../api/endpoints.js';
+import { emitToastDismiss } from '../utils/toastEvents.js';
 
 const AuthContext = createContext(null);
 
@@ -96,6 +97,7 @@ export function AuthProvider({ children }) {
     if (authResult?.accessToken) {
       localStorage.setItem(TOKEN_STORAGE_KEY, authResult.accessToken);
     }
+    emitToastDismiss('auth-expired');
     setUser(authResult?.user || null);
   }, []);
 

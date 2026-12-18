@@ -2,7 +2,6 @@ import { faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { workerApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import {
   IssueActionButtons,
   IssueActionForm,
@@ -12,14 +11,15 @@ import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
+import { useToast } from '../store/ToastContext.jsx';
 import { ISSUE_STATUSES } from '../utils/constants.js';
-import { getApiErrorMessage } from '../utils/formatters.js';
 import { useIssueActions } from '../utils/useIssueActions.js';
 
 const PAGE_LIMIT = 20;
 
 export default function WorkerDashboard() {
   const { user } = useAuth();
+  const { toast } = useToast();
 
   const [issues, setIssues] = useState([]);
   const [pagination, setPagination] = useState(null);
@@ -27,7 +27,6 @@ export default function WorkerDashboard() {
   const [statusFilter, setStatusFilter] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -42,14 +41,11 @@ export default function WorkerDashboard() {
       setIssues(data.items || []);
       setPagination(data.pagination || null);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load assigned complaints'),
-      });
+      toast.apiError(err, 'Failed to load assigned complaints');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, page]);
+  }, [statusFilter, page, toast]);
 
   useEffect(() => {
     let active = true;
@@ -66,13 +62,7 @@ export default function WorkerDashboard() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(
-              err,
-              'Failed to load assigned complaints'
-            ),
-          });
+          toast.apiError(err, 'Failed to load assigned complaints');
         }
       })
       .finally(() => {
@@ -82,29 +72,11 @@ export default function WorkerDashboard() {
     return () => {
       active = false;
     };
-  }, [statusFilter, page]);
-
-  const clearBanner = useCallback(
-    () => setBanner({ type: 'error', message: '' }),
-    []
-  );
-  const handleActionSuccess = useCallback(
-    async (message) => {
-      setBanner({ type: 'success', message });
-      await fetchAssignedIssues();
-    },
-    [fetchAssignedIssues]
-  );
-  const handleActionError = useCallback(
-    (message) => setBanner({ type: 'error', message }),
-    []
-  );
+  }, [statusFilter, page, toast]);
 
   const issueActions = useIssueActions({
     role: 'WORKER',
-    onSuccess: handleActionSuccess,
-    onError: handleActionError,
-    onClearBanner: clearBanner,
+    onSuccess: fetchAssignedIssues,
   });
 
   const openDetail = async (issueId) => {
@@ -114,10 +86,7 @@ export default function WorkerDashboard() {
       const detail = await workerApi.getIssueById(issueId);
       setDetailIssue(detail);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load complaint details'),
-      });
+      toast.apiError(err, 'Failed to load complaint details');
     } finally {
       setDetailLoading(false);
     }
@@ -169,12 +138,6 @@ export default function WorkerDashboard() {
             </button>
           </>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       <section className="space-y-3">

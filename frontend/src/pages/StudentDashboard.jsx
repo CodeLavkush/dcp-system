@@ -7,21 +7,20 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { studentApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import StatCardsGrid from '../components/StatCardsGrid.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
-import { getApiErrorMessage } from '../utils/formatters.js';
+import { useToast } from '../store/ToastContext.jsx';
 
 export default function StudentDashboard() {
   const { user } = useAuth();
+  const { toast } = useToast();
 
   const [stats, setStats] = useState(null);
   const [recentComplaints, setRecentComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
 
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -33,14 +32,11 @@ export default function StudentDashboard() {
       setStats(dashData.stats || null);
       setRecentComplaints(dashData.recentComplaints || []);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load student overview'),
-      });
+      toast.apiError(err, 'Failed to load student overview');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -53,10 +49,7 @@ export default function StudentDashboard() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(err, 'Failed to load student overview'),
-          });
+          toast.apiError(err, 'Failed to load student overview');
         }
       })
       .finally(() => {
@@ -66,7 +59,7 @@ export default function StudentDashboard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [toast]);
 
   const openIssueDetail = async (issueId) => {
     setDetailLoading(true);
@@ -75,10 +68,7 @@ export default function StudentDashboard() {
       const detail = await studentApi.getIssueById(issueId);
       setDetailIssue(detail);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load complaint details'),
-      });
+      toast.apiError(err, 'Failed to load complaint details');
     } finally {
       setDetailLoading(false);
     }
@@ -127,12 +117,6 @@ export default function StudentDashboard() {
             </button>
           </>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       {stats && (

@@ -9,7 +9,6 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { workerApi } from '../api/endpoints.js';
-import AlertBanner from '../components/AlertBanner.jsx';
 import {
   IssueActionButtons,
   IssueActionForm,
@@ -19,22 +18,22 @@ import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import StatCardsGrid from '../components/StatCardsGrid.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
+import { useToast } from '../store/ToastContext.jsx';
 import {
   formatDurationSeconds,
   formatRoomLabel,
-  getApiErrorMessage,
 } from '../utils/formatters.js';
 import { useIssueActions } from '../utils/useIssueActions.js';
 
 export default function WorkerOverviewPage() {
   const { user } = useAuth();
+  const { toast } = useToast();
 
   const [stats, setStats] = useState(null);
   const [responseWindowSeconds, setResponseWindowSeconds] = useState(null);
   const [assignedRooms, setAssignedRooms] = useState([]);
   const [urgentComplaints, setUrgentComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [banner, setBanner] = useState({ type: 'error', message: '' });
 
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -48,14 +47,11 @@ export default function WorkerOverviewPage() {
       setAssignedRooms(dashData.assignedRooms || []);
       setUrgentComplaints(dashData.urgentComplaints || []);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load worker overview'),
-      });
+      toast.apiError(err, 'Failed to load worker overview');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     let active = true;
@@ -70,10 +66,7 @@ export default function WorkerOverviewPage() {
       })
       .catch((err) => {
         if (active) {
-          setBanner({
-            type: 'error',
-            message: getApiErrorMessage(err, 'Failed to load worker overview'),
-          });
+          toast.apiError(err, 'Failed to load worker overview');
         }
       })
       .finally(() => {
@@ -83,29 +76,11 @@ export default function WorkerOverviewPage() {
     return () => {
       active = false;
     };
-  }, []);
-
-  const clearBanner = useCallback(
-    () => setBanner({ type: 'error', message: '' }),
-    []
-  );
-  const handleActionSuccess = useCallback(
-    async (message) => {
-      setBanner({ type: 'success', message });
-      await loadOverview();
-    },
-    [loadOverview]
-  );
-  const handleActionError = useCallback(
-    (message) => setBanner({ type: 'error', message }),
-    []
-  );
+  }, [toast]);
 
   const issueActions = useIssueActions({
     role: 'WORKER',
-    onSuccess: handleActionSuccess,
-    onError: handleActionError,
-    onClearBanner: clearBanner,
+    onSuccess: loadOverview,
   });
 
   const openDetail = async (issueId) => {
@@ -115,10 +90,7 @@ export default function WorkerOverviewPage() {
       const detail = await workerApi.getIssueById(issueId);
       setDetailIssue(detail);
     } catch (err) {
-      setBanner({
-        type: 'error',
-        message: getApiErrorMessage(err, 'Failed to load complaint details'),
-      });
+      toast.apiError(err, 'Failed to load complaint details');
     } finally {
       setDetailLoading(false);
     }
@@ -171,12 +143,6 @@ export default function WorkerOverviewPage() {
             </button>
           </>
         }
-      />
-
-      <AlertBanner
-        type={banner.type}
-        message={banner.message}
-        onDismiss={() => setBanner({ type: 'error', message: '' })}
       />
 
       {stats && (
