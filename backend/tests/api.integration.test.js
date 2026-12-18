@@ -722,9 +722,39 @@ describe('DCP Backend API Integration Tests', () => {
       true
     );
 
-    // 5. Attaching an image to an already RESOLVED issue is blocked
-    const resolveRes = await request(app)
+    // 5. Worker escalation blocks Worker only; Admin (TOP) escalation blocks Admin resolve/reject;
+    // attaching image to a RESOLVED non-escalated issue is blocked
+    const blockedWorkerAccept = await request(app)
+      .patch(`/api/v1/worker/issues/${issueId}/accept`)
+      .set('Authorization', `Bearer ${workerToken}`)
+      .send({});
+    assert.equal(blockedWorkerAccept.status, 400);
+
+    await issueMetadata.markEscalationCompleted(
+      issueId,
+      'TOP',
+      'secret-principal@college.edu'
+    );
+
+    const blockedResolve = await request(app)
       .patch(`/api/v1/admin/issues/${issueId}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolutionNote: 'Should be blocked after escalation' });
+    assert.equal(blockedResolve.status, 400);
+
+    const resolveTargetRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workerId,
+        title: 'Bulb replacement check',
+      });
+    assert.equal(resolveTargetRes.status, 201);
+    const resolveTargetId = resolveTargetRes.body.data.issueId;
+
+    const resolveRes = await request(app)
+      .patch(`/api/v1/admin/issues/${resolveTargetId}/resolve`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ resolutionNote: 'Fixed power supply' });
     assert.equal(resolveRes.status, 200);
@@ -735,7 +765,7 @@ describe('DCP Backend API Integration Tests', () => {
     const lateAttach = await request(app)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentToken}`)
-      .field('issueId', issueId)
+      .field('issueId', resolveTargetId)
       .attach('image', validPng, {
         filename: 'late.png',
         contentType: 'image/png',
@@ -881,8 +911,7 @@ describe('DCP Backend API Integration Tests', () => {
     assert.ok(resolveRes.body.data.timer.stoppedAt);
     assert.ok(spyQueues.cancelledEscalations.includes(issueId));
 
-    // 3. Second complaint: simulate MIDDLE escalation -> Worker sees timer.escalated=true,
-    // Admin sees Stage 2 topDeadlineAt + escalation, and Admin reject stops the timer.
+    // 3. Non-escalated Admin reject stops timer & cancels scheduled escalation jobs
     const create2Res = await request(app)
       .post('/api/v1/issues')
       .set('Authorization', `Bearer ${studentToken}`)
@@ -893,24 +922,6 @@ describe('DCP Backend API Integration Tests', () => {
       });
     const issue2Id = create2Res.body.data.issueId;
 
-    await issueMetadata.markEscalationCompleted(issue2Id, 'MIDDLE', 'hod@college.edu');
-
-    const workerEscalatedView = await request(app)
-      .get(`/api/v1/worker/issues/${issue2Id}`)
-      .set('Authorization', `Bearer ${workerToken}`);
-    assert.equal(workerEscalatedView.status, 200);
-    assert.equal(workerEscalatedView.body.data.timer.escalated, true);
-    assert.equal(workerEscalatedView.body.data.escalation, undefined);
-
-    const adminEscalatedView = await request(app)
-      .get(`/api/v1/admin/issues/${issue2Id}`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    assert.equal(adminEscalatedView.status, 200);
-    assert.equal(adminEscalatedView.body.data.timer.escalated, true);
-    assert.equal(adminEscalatedView.body.data.timer.topEscalated, false);
-    assert.ok(adminEscalatedView.body.data.timer.topDeadlineAt);
-    assert.equal(adminEscalatedView.body.data.escalation.middleSent, true);
-
     const adminRejectRes = await request(app)
       .patch(`/api/v1/admin/issues/${issue2Id}/reject`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -919,6 +930,229 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(adminRejectRes.body.data.status, 'REJECTED');
     assert.ok(adminRejectRes.body.data.timer.stoppedAt);
     assert.ok(spyQueues.cancelledEscalations.includes(issue2Id));
+
+    // 4. Role-specific escalation visibility & backend mutation guards:
+    // - Worker escalation (MIDDLE / middle deadline elapsed) blocks Worker actions (400)
+    //   while allowing Admin actions (200)
+    // - Admin escalation (TOP / top deadline elapsed) blocks both Worker and Admin actions (400)
+    // - Both levels triggered blocks both Worker and Admin actions (400)
+    // - Non-escalated issues retain all actions (200)
+    const escMidCreate = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({ roomId, workerId, title: 'Escalated middle check' });
+    const escMidId = escMidCreate.body.data.issueId;
+    await issueMetadata.markEscalationCompleted(escMidId, 'MIDDLE', 'hod@college.edu');
+
+    const escTopCreate = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({ roomId, workerId, title: 'Escalated top check' });
+    const escTopId = escTopCreate.body.data.issueId;
+    await issueMetadata.markEscalationCompleted(escTopId, 'TOP', 'principal@college.edu');
+
+    const escBothCreate = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({ roomId, workerId, title: 'Escalated middle and top check' });
+    const escBothId = escBothCreate.body.data.issueId;
+    await issueMetadata.markEscalationCompleted(escBothId, 'MIDDLE', 'hod@college.edu');
+    await issueMetadata.markEscalationCompleted(escBothId, 'TOP', 'principal@college.edu');
+
+    const escDeadlineCreate = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({ roomId, workerId, title: 'Middle deadline elapsed check' });
+    const escDeadlineId = escDeadlineCreate.body.data.issueId;
+    await issueMetadata.updateIssueMetadata(escDeadlineId, {
+      timer: {
+        startedAt: new Date(Date.now() - 600_000).toISOString(),
+        middleDeadlineAt: new Date(Date.now() - 300_000).toISOString(),
+        topDeadlineAt: new Date(Date.now() + 600_000).toISOString(),
+      },
+    });
+
+    const escTopDeadlineCreate = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({ roomId, workerId, title: 'Top deadline elapsed check' });
+    const escTopDeadlineId = escTopDeadlineCreate.body.data.issueId;
+    await issueMetadata.updateIssueMetadata(escTopDeadlineId, {
+      timer: {
+        startedAt: new Date(Date.now() - 1_200_000).toISOString(),
+        middleDeadlineAt: new Date(Date.now() - 600_000).toISOString(),
+        topDeadlineAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    });
+
+    const freshNonEscCreate = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({ roomId, workerId, title: 'Fresh non-escalated issue' });
+    const freshId = freshNonEscCreate.body.data.issueId;
+
+    const studentView = await request(app)
+      .get(`/api/v1/issues/${escMidId}`)
+      .set('Authorization', `Bearer ${studentToken}`);
+    assert.equal(studentView.status, 200);
+    assert.equal(studentView.body.data.isEscalated, undefined);
+    assert.equal(studentView.body.data.isTopEscalated, undefined);
+    assert.equal(studentView.body.data.escalation, undefined);
+
+    const workerEscalatedView = await request(app)
+      .get(`/api/v1/worker/issues/${escMidId}`)
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(workerEscalatedView.status, 200);
+    assert.equal(workerEscalatedView.body.data.timer.escalated, true);
+    assert.equal(workerEscalatedView.body.data.timer.topEscalated, undefined);
+    assert.equal(workerEscalatedView.body.data.isEscalated, true);
+    assert.equal(workerEscalatedView.body.data.isTopEscalated, undefined);
+    assert.equal(workerEscalatedView.body.data.escalation, undefined);
+
+    const adminMidEscalatedView = await request(app)
+      .get(`/api/v1/admin/issues/${escMidId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminMidEscalatedView.status, 200);
+    assert.equal(adminMidEscalatedView.body.data.timer.escalated, true);
+    assert.equal(adminMidEscalatedView.body.data.timer.topEscalated, false);
+    assert.equal(adminMidEscalatedView.body.data.isEscalated, true);
+    assert.equal(adminMidEscalatedView.body.data.isTopEscalated, false);
+    assert.ok(adminMidEscalatedView.body.data.timer.topDeadlineAt);
+    assert.equal(adminMidEscalatedView.body.data.escalation.middleSent, true);
+    assert.equal(adminMidEscalatedView.body.data.escalation.topSent, false);
+
+    const adminTopEscalatedView = await request(app)
+      .get(`/api/v1/admin/issues/${escTopId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminTopEscalatedView.status, 200);
+    assert.equal(adminTopEscalatedView.body.data.isEscalated, true);
+    assert.equal(adminTopEscalatedView.body.data.isTopEscalated, true);
+    assert.equal(adminTopEscalatedView.body.data.timer.topEscalated, true);
+
+    const adminBothEscalatedView = await request(app)
+      .get(`/api/v1/admin/issues/${escBothId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminBothEscalatedView.status, 200);
+    assert.equal(adminBothEscalatedView.body.data.isEscalated, true);
+    assert.equal(adminBothEscalatedView.body.data.isTopEscalated, true);
+    assert.equal(adminBothEscalatedView.body.data.escalation.middleSent, true);
+    assert.equal(adminBothEscalatedView.body.data.escalation.topSent, true);
+
+    // Every escalated issue (middle, top, both, middle deadline elapsed, top deadline elapsed)
+    // must block all Worker actions (400).
+    for (const workerBlockedId of [
+      escMidId,
+      escDeadlineId,
+      escTopId,
+      escTopDeadlineId,
+      escBothId,
+    ]) {
+      assert.equal(
+        (
+          await request(app)
+            .patch(`/api/v1/worker/issues/${workerBlockedId}/accept`)
+            .set('Authorization', `Bearer ${workerToken}`)
+            .send({})
+        ).status,
+        400
+      );
+      assert.equal(
+        (
+          await request(app)
+            .patch(`/api/v1/worker/issues/${workerBlockedId}/status`)
+            .set('Authorization', `Bearer ${workerToken}`)
+            .send({ status: 'IN_PROGRESS', note: 'Working' })
+        ).status,
+        400
+      );
+      assert.equal(
+        (
+          await request(app)
+            .patch(`/api/v1/worker/issues/${workerBlockedId}/resolve`)
+            .set('Authorization', `Bearer ${workerToken}`)
+            .send({})
+        ).status,
+        400
+      );
+      assert.equal(
+        (
+          await request(app)
+            .patch(`/api/v1/worker/issues/${workerBlockedId}/reject`)
+            .set('Authorization', `Bearer ${workerToken}`)
+            .send({ reason: 'Cannot handle' })
+        ).status,
+        400
+      );
+    }
+
+    // Worker-only escalation (MIDDLE sent or middle deadline elapsed while top deadline has not elapsed)
+    // must keep Admin actions functional (200).
+    const adminResolveAfterWorkerEsc = await request(app)
+      .patch(`/api/v1/admin/issues/${escMidId}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolutionNote: 'Resolved by Admin after Worker escalation' });
+    assert.equal(adminResolveAfterWorkerEsc.status, 200);
+    assert.equal(adminResolveAfterWorkerEsc.body.data.status, 'RESOLVED');
+    assert.ok(adminResolveAfterWorkerEsc.body.data.timer.stoppedAt);
+
+    const adminRejectAfterMiddleDeadline = await request(app)
+      .patch(`/api/v1/admin/issues/${escDeadlineId}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Rejected by Admin after middle deadline' });
+    assert.equal(adminRejectAfterMiddleDeadline.status, 200);
+    assert.equal(adminRejectAfterMiddleDeadline.body.data.status, 'REJECTED');
+    assert.ok(adminRejectAfterMiddleDeadline.body.data.timer.stoppedAt);
+
+    // Top-level escalation (TOP sent, top deadline elapsed, or both MIDDLE and TOP triggered)
+    // must block Admin actions as well (400).
+    for (const adminBlockedId of [escTopId, escTopDeadlineId, escBothId]) {
+      assert.equal(
+        (
+          await request(app)
+            .patch(`/api/v1/admin/issues/${adminBlockedId}/resolve`)
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({})
+        ).status,
+        400
+      );
+      assert.equal(
+        (
+          await request(app)
+            .patch(`/api/v1/admin/issues/${adminBlockedId}/reject`)
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({ reason: 'Should be locked' })
+        ).status,
+        400
+      );
+    }
+
+    // Non-escalated issue on the same dashboard remains fully actionable
+    const freshWorkerView = await request(app)
+      .get(`/api/v1/worker/issues/${freshId}`)
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(freshWorkerView.status, 200);
+    assert.equal(freshWorkerView.body.data.isEscalated, false);
+
+    const freshAdminView = await request(app)
+      .get(`/api/v1/admin/issues/${freshId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(freshAdminView.status, 200);
+    assert.equal(freshAdminView.body.data.isEscalated, false);
+    assert.equal(freshAdminView.body.data.isTopEscalated, false);
+
+    const freshAcceptRes = await request(app)
+      .patch(`/api/v1/worker/issues/${freshId}/accept`)
+      .set('Authorization', `Bearer ${workerToken}`)
+      .send({});
+    assert.equal(freshAcceptRes.status, 200);
+    assert.equal(freshAcceptRes.body.data.isEscalated, false);
+
+    const freshAdminResolveRes = await request(app)
+      .patch(`/api/v1/admin/issues/${freshId}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolutionNote: 'Resolved before escalation' });
+    assert.equal(freshAdminResolveRes.status, 200);
+    assert.equal(freshAdminResolveRes.body.data.status, 'RESOLVED');
   });
 
   it('serves accurate, role-scoped student and worker overview dashboards without leaking private fields', async () => {

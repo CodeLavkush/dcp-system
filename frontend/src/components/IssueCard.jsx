@@ -13,6 +13,8 @@ export default function IssueCard({
   issue,
   viewerRole,
   onOpenDetail,
+  footerActions = null,
+  belowFooter = null,
   showTimer = false,
   showDescription = false,
   showProgress = false,
@@ -132,15 +134,20 @@ export default function IssueCard({
           <span />
         )}
 
-        <button
-          type="button"
-          onClick={() => onOpenDetail(issue.id)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <FontAwesomeIcon icon={faEye} />
-          <span>{detailLabel}</span>
-        </button>
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenDetail(issue.id)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <FontAwesomeIcon icon={faEye} />
+            <span>{detailLabel}</span>
+          </button>
+          {footerActions}
+        </div>
       </div>
+
+      {belowFooter}
     </article>
   );
 }

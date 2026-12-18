@@ -3,6 +3,10 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
+import {
+  IssueActionButtons,
+  IssueActionForm,
+} from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
@@ -10,6 +14,7 @@ import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { ISSUE_STATUSES } from '../utils/constants.js';
 import { getApiErrorMessage } from '../utils/formatters.js';
+import { useIssueActions } from '../utils/useIssueActions.js';
 
 const PAGE_LIMIT = 20;
 
@@ -81,6 +86,29 @@ export default function AdminComplaintsPage() {
       active = false;
     };
   }, [issueStatus, unassignedOnly, escalatedOnly, page]);
+
+  const clearBanner = useCallback(
+    () => setBanner({ type: 'error', message: '' }),
+    []
+  );
+  const handleActionSuccess = useCallback(
+    async (message) => {
+      setBanner({ type: 'success', message });
+      await loadIssues();
+    },
+    [loadIssues]
+  );
+  const handleActionError = useCallback(
+    (message) => setBanner({ type: 'error', message }),
+    []
+  );
+
+  const issueActions = useIssueActions({
+    role: 'ADMIN',
+    onSuccess: handleActionSuccess,
+    onError: handleActionError,
+    onClearBanner: clearBanner,
+  });
 
   const openDetail = async (issueId) => {
     setDetailLoading(true);
@@ -197,7 +225,22 @@ export default function AdminComplaintsPage() {
                 issue={issue}
                 viewerRole={user?.role}
                 showTimer
+                showProgress
                 onOpenDetail={openDetail}
+                footerActions={
+                  <IssueActionButtons
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
+                belowFooter={
+                  <IssueActionForm
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
               />
             ))
           )}
