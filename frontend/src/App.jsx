@@ -28,6 +28,7 @@ const StudentComplaintsPage = lazy(
 
 const WorkerOverviewPage = lazy(() => import('./pages/WorkerOverviewPage.jsx'));
 const WorkerDashboard = lazy(() => import('./pages/WorkerDashboard.jsx'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage.jsx'));
 
 function PageLoader({ label = 'Loading...' }) {
   return (
@@ -69,6 +70,7 @@ export default function App() {
               <Route index element={<StudentDashboard />} />
               <Route path="report-issue" element={<StudentReportIssuePage />} />
               <Route path="my-complaints" element={<StudentComplaintsPage />} />
+              <Route path="profile" element={<ProfilePage />} />
               <Route path="*" element={<Navigate to="/student" replace />} />
             </Route>
 
@@ -82,6 +84,7 @@ export default function App() {
             >
               <Route index element={<WorkerOverviewPage />} />
               <Route path="complaints" element={<WorkerDashboard />} />
+              <Route path="profile" element={<ProfilePage />} />
               <Route path="*" element={<Navigate to="/worker" replace />} />
             </Route>
 
@@ -101,6 +104,7 @@ export default function App() {
               <Route path="workers" element={<AdminWorkersPage />} />
               <Route path="rooms" element={<AdminRoomsPage />} />
               <Route path="escalation" element={<AdminEscalationPage />} />
+              <Route path="profile" element={<ProfilePage />} />
               <Route path="*" element={<Navigate to="/admin" replace />} />
             </Route>
 

@@ -5,10 +5,11 @@ import {
   faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useState } from 'react';
 import { useAuth } from '../store/AuthContext.jsx';
-import { getNavigationForRole } from '../utils/navigation.js';
-import ProfileModal from './ProfileModal.jsx';
+import {
+  getNavigationForRole,
+  getProfileRouteForRole,
+} from '../utils/navigation.js';
 import SidebarNavItem from './SidebarNavItem.jsx';
 
 export default function Sidebar({
@@ -18,8 +19,8 @@ export default function Sidebar({
   onToggleCollapse,
 }) {
   const { user } = useAuth();
-  const [profileOpen, setProfileOpen] = useState(false);
   const navItems = getNavigationForRole(user?.role);
+  const profileRoute = getProfileRouteForRole(user?.role);
 
   const roleSubtitle =
     user?.role === 'ADMIN'
@@ -29,11 +30,6 @@ export default function Sidebar({
         : user?.role === 'STUDENT'
           ? 'Student Portal'
           : 'Maintenance Portal';
-
-  const handleOpenProfile = () => {
-    setProfileOpen(true);
-    onClose?.();
-  };
 
   return (
     <>
@@ -114,32 +110,18 @@ export default function Sidebar({
           ))}
         </nav>
 
-        {user && (
+        {user && profileRoute && (
           <div className="shrink-0 border-t border-slate-200 p-2.5">
-            <button
-              type="button"
-              onClick={handleOpenProfile}
-              aria-label="Profile"
-              title={collapsed ? 'Profile' : undefined}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 ${
-                collapsed ? 'lg:justify-center lg:px-2' : ''
-              }`}
-            >
-              <FontAwesomeIcon icon={faUser} className="w-4 shrink-0" />
-              <span className={collapsed ? 'lg:sr-only' : 'truncate'}>
-                Profile
-              </span>
-            </button>
+            <SidebarNavItem
+              to={profileRoute}
+              label="Profile"
+              icon={faUser}
+              collapsed={collapsed}
+              onClick={onClose}
+            />
           </div>
         )}
       </aside>
-
-      {profileOpen && user && (
-        <ProfileModal
-          initialUser={user}
-          onClose={() => setProfileOpen(false)}
-        />
-      )}
     </>
   );
 }

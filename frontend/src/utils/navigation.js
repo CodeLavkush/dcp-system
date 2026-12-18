@@ -70,6 +70,16 @@ export const ROLE_NAV_ITEMS = {
   ],
 };
 
+export const ROLE_PROFILE_ROUTES = {
+  ADMIN: '/admin/profile',
+  STUDENT: '/student/profile',
+  WORKER: '/worker/profile',
+};
+
 export function getNavigationForRole(role) {
   return ROLE_NAV_ITEMS[role] || [];
+}
+
+export function getProfileRouteForRole(role) {
+  return ROLE_PROFILE_ROUTES[role] || '';
 }
