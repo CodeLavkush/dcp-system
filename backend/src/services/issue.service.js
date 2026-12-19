@@ -32,6 +32,11 @@ import {
   scheduleEscalationJobs,
 } from '../queues/index.js';
 
+const ISSUE_NEWEST_ORDER = Object.freeze([
+  { created_at: 'desc' },
+  { id: 'desc' },
+]);
+
 function getIssueDependencies(deps = {}) {
   return {
     db: deps.prisma || prismaClient,
@@ -554,6 +559,7 @@ export async function getStudentDashboard(studentId, deps = {}) {
     db.issue.count({ where: { ...baseWhere, status: 'REJECTED' } }),
     db.issue.findMany({
       where: { ...baseWhere, status: 'REVIEW' },
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         worker: { select: WORKER_PUBLIC_SELECT },
@@ -564,6 +570,7 @@ export async function getStudentDashboard(studentId, deps = {}) {
         ...baseWhere,
         status: { in: ['RESOLVED', 'REJECTED'] },
       },
+      orderBy: ISSUE_NEWEST_ORDER,
       take: 100,
       include: {
         room: true,
@@ -596,10 +603,19 @@ export async function getStudentDashboard(studentId, deps = {}) {
 
   const formattedCombined = combinedIssues.map((issue, idx) => {
     const meta = metaMap.get(issue.id) || null;
+    const createdMs = issue.created_at
+      ? new Date(issue.created_at).getTime()
+      : NaN;
     const updatedMs = meta?.updatedAt ? Date.parse(meta.updatedAt) : NaN;
+    const sortMs = Number.isFinite(updatedMs)
+      ? updatedMs
+      : Number.isFinite(createdMs)
+        ? createdMs
+        : -1;
     return {
       formatted: formatIssue(issue, meta, { viewerRole: USER_ROLES.STUDENT }),
-      sortMs: Number.isFinite(updatedMs) ? updatedMs : -1,
+      sortMs,
+      createdMs: Number.isFinite(createdMs) ? createdMs : -1,
       fallbackOrder: idx,
       isOpen: issue.status === 'REVIEW',
     };
@@ -609,10 +625,16 @@ export async function getStudentDashboard(studentId, deps = {}) {
     if (a.sortMs !== b.sortMs) {
       return b.sortMs - a.sortMs;
     }
+    if (a.createdMs !== b.createdMs) {
+      return b.createdMs - a.createdMs;
+    }
     if (a.isOpen !== b.isOpen) {
       return a.isOpen ? -1 : 1;
     }
-    return b.fallbackOrder - a.fallbackOrder;
+    if (a.formatted.id !== b.formatted.id) {
+      return b.formatted.id.localeCompare(a.formatted.id);
+    }
+    return a.fallbackOrder - b.fallbackOrder;
   });
 
   const recentComplaints = formattedCombined
@@ -648,6 +670,7 @@ export async function listStudentIssues(studentId, query = {}, deps = {}) {
       where,
       skip,
       take: limit,
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         worker: { select: WORKER_PUBLIC_SELECT },
@@ -812,6 +835,7 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     db.issue.count({ where: { ...baseWhere, status: 'REJECTED' } }),
     db.issue.findMany({
       where: { ...baseWhere, status: 'REVIEW' },
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         student: { select: STUDENT_WORKER_VIEW_SELECT },
@@ -868,11 +892,16 @@ export async function getWorkerDashboard(workerId, deps = {}) {
       withinDeadline += 1;
     }
 
+    const createdMs = issue.created_at
+      ? new Date(issue.created_at).getTime()
+      : NaN;
+
     return {
       formatted,
       hasTimer: Boolean(timer),
       isOverdue: Boolean(timer && (isDeadlineElapsed || timer.escalated)),
       middleMs: Number.isFinite(middleMs) ? middleMs : Number.POSITIVE_INFINITY,
+      createdMs: Number.isFinite(createdMs) ? createdMs : -1,
       fallbackOrder: idx,
     };
   });
@@ -887,12 +916,24 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     if (a.middleMs !== b.middleMs) {
       return a.middleMs - b.middleMs;
     }
+    if (a.createdMs !== b.createdMs) {
+      return b.createdMs - a.createdMs;
+    }
     return a.fallbackOrder - b.fallbackOrder;
   });
 
   const urgentComplaints = urgentCandidates
     .slice(0, 5)
     .map((entry) => entry.formatted);
+  const urgentIds = new Set(urgentComplaints.map((item) => item.id));
+  const recentAssignedComplaints = openAssignedIssues
+    .filter((issue) => !urgentIds.has(issue.id))
+    .slice(0, 5)
+    .map((issue) =>
+      formatIssue(issue, metaMap.get(issue.id) || null, {
+        viewerRole: USER_ROLES.WORKER,
+      })
+    );
 
   const assignedRooms = assignedRoomRows.map((room) =>
     formatRoom(room, undefined, { publicOnly: true })
@@ -919,6 +960,7 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     responseWindowSeconds,
     assignedRooms,
     urgentComplaints,
+    recentAssignedComplaints,
   };
 }
 
@@ -938,6 +980,7 @@ export async function listWorkerIssues(workerId, query = {}, deps = {}) {
       where,
       skip,
       take: limit,
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         student: { select: STUDENT_WORKER_VIEW_SELECT },
@@ -1225,6 +1268,7 @@ export async function getAdminDashboard(adminId, deps = {}) {
     db.escalation_config.findUnique({ where: { admin_id: adminId } }),
     db.issue.findMany({
       where: { ...issueScope, status: 'REVIEW' },
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         worker: { select: WORKER_SAFE_SELECT },
@@ -1237,6 +1281,10 @@ export async function getAdminDashboard(adminId, deps = {}) {
   const escalatedOpenIssues = enrichedOpen.filter(
     (item) => item.escalation.middleSent || item.escalation.topSent
   );
+  const escalatedIds = new Set(escalatedOpenIssues.map((item) => item.id));
+  const recentOpenIssues = enrichedOpen
+    .filter((item) => !escalatedIds.has(item.id))
+    .slice(0, 5);
 
   return {
     stats: {
@@ -1251,6 +1299,7 @@ export async function getAdminDashboard(adminId, deps = {}) {
     },
     escalationConfig: formatEscalationConfig(escalationConfig),
     escalatedIssues: escalatedOpenIssues,
+    recentOpenIssues,
   };
 }
 
@@ -1270,6 +1319,7 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
   if (query.escalatedOnly) {
     const allMatching = await db.issue.findMany({
       where,
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         worker: { select: WORKER_SAFE_SELECT },
@@ -1292,6 +1342,7 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
       where,
       skip,
       take: limit,
+      orderBy: ISSUE_NEWEST_ORDER,
       include: {
         room: true,
         worker: { select: WORKER_SAFE_SELECT },

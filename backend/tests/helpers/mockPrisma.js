@@ -30,6 +30,37 @@ function applySelect(row, select) {
   return out;
 }
 
+function compareOrderValues(aVal, bVal) {
+  if (aVal === bVal) return 0;
+  if (aVal === null || aVal === undefined) return -1;
+  if (bVal === null || bVal === undefined) return 1;
+  if (aVal instanceof Date || bVal instanceof Date) {
+    const aMs = aVal instanceof Date ? aVal.getTime() : Date.parse(aVal);
+    const bMs = bVal instanceof Date ? bVal.getTime() : Date.parse(bVal);
+    return aMs - bMs;
+  }
+  if (typeof aVal === 'number' && typeof bVal === 'number') {
+    return aVal - bVal;
+  }
+  return String(aVal) < String(bVal) ? -1 : 1;
+}
+
+function sortByOrderBy(rows, orderBy) {
+  const rules = (Array.isArray(orderBy) ? orderBy : [orderBy]).filter(Boolean);
+  if (rules.length === 0) return rows;
+  return [...rows].sort((a, b) => {
+    for (const rule of rules) {
+      for (const [field, dir] of Object.entries(rule)) {
+        const cmp = compareOrderValues(a[field], b[field]);
+        if (cmp !== 0) {
+          return dir === 'desc' ? -cmp : cmp;
+        }
+      }
+    }
+    return 0;
+  });
+}
+
 export function createMockPrisma() {
   const store = {
     admins: [],
@@ -203,11 +234,12 @@ export function createMockPrisma() {
         store.issues
           .map((i) => ({ ...i, room: store.rooms.find((r) => r.id === i.room_id) }))
           .filter((i) => matchWhere(i, where)).length,
-      findMany: async ({ where, skip = 0, take, include, select } = {}) => {
+      findMany: async ({ where, skip = 0, take, orderBy, include, select } = {}) => {
         const filtered = store.issues
           .map((i) => ({ ...i, room: store.rooms.find((r) => r.id === i.room_id) }))
           .filter((i) => matchWhere(i, where));
-        const sliced = take !== undefined ? filtered.slice(skip, skip + take) : filtered;
+        const ordered = orderBy ? sortByOrderBy(filtered, orderBy) : filtered;
+        const sliced = take !== undefined ? ordered.slice(skip, skip + take) : ordered;
         return sliced.map((i) =>
           select ? applySelect(i, select) : hydrateIssue(i, include)
         );
@@ -226,6 +258,7 @@ export function createMockPrisma() {
           student_deleted_at: null,
           worker_deleted_at: null,
           admin_deleted_at: null,
+          created_at: new Date(),
           ...data,
         };
         store.issues.push(row);

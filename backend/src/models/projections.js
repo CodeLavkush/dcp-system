@@ -306,6 +306,14 @@ export function formatIssue(issue, metadata = null, options = {}) {
     title: issue.title,
     description: issue.desc ?? null,
     status: issue.status,
+    ...(issue.created_at
+      ? {
+          createdAt:
+            issue.created_at instanceof Date
+              ? issue.created_at.toISOString()
+              : issue.created_at,
+        }
+      : {}),
     workflowState: metadata?.workflowState || deriveDefaultWorkflowState(issue),
     routedTo: issue.worker_id ? 'WORKER' : 'ADMIN',
     image: metadata?.image ?? null,

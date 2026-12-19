@@ -118,6 +118,7 @@ model Issue {
   student_deleted_at DateTime?
   worker_deleted_at  DateTime?
   admin_deleted_at   DateTime?
+  created_at         DateTime     @default(now())
   room               Room         @relation(fields: [room_id], references: [id])
   worker             Worker?      @relation(fields: [worker_id], references: [id], onDelete: SetNull)
   student            Student      @relation(fields: [student_id], references: [id])
@@ -129,4 +130,5 @@ model Issue {
   @@index([student_deleted_at])
   @@index([worker_deleted_at])
   @@index([admin_deleted_at])
+  @@index([created_at])
 }
