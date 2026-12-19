@@ -63,4 +63,11 @@ router.get(
   studentController.getIssueHistory
 );
 
+router.delete(
+  '/issues/:issueId',
+  requireRole(USER_ROLES.STUDENT),
+  validate({ params: issueIdParamSchema }),
+  studentController.deleteIssue
+);
+
 export default router;

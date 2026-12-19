@@ -108,19 +108,25 @@ model Worker {
 }
 
 model Issue {
-  id         String       @id @default(uuid()) @db.Uuid
-  room_id    String       @db.Uuid
-  worker_id  String?      @db.Uuid
-  student_id String       @db.Uuid
-  title      String       @db.VarChar(255)
-  desc       String?      @db.Text
-  status     ISSUE_STATUS @default(REVIEW)
-  room       Room         @relation(fields: [room_id], references: [id])
-  worker     Worker?      @relation(fields: [worker_id], references: [id], onDelete: SetNull)
-  student    Student      @relation(fields: [student_id], references: [id])
+  id                 String       @id @default(uuid()) @db.Uuid
+  room_id            String       @db.Uuid
+  worker_id          String?      @db.Uuid
+  student_id         String       @db.Uuid
+  title              String       @db.VarChar(255)
+  desc               String?      @db.Text
+  status             ISSUE_STATUS @default(REVIEW)
+  student_deleted_at DateTime?
+  worker_deleted_at  DateTime?
+  admin_deleted_at   DateTime?
+  room               Room         @relation(fields: [room_id], references: [id])
+  worker             Worker?      @relation(fields: [worker_id], references: [id], onDelete: SetNull)
+  student            Student      @relation(fields: [student_id], references: [id])
 
   @@index([room_id])
   @@index([worker_id])
   @@index([student_id])
   @@index([status])
+  @@index([student_deleted_at])
+  @@index([worker_deleted_at])
+  @@index([admin_deleted_at])
 }

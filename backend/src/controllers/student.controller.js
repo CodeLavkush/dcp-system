@@ -74,3 +74,17 @@ export async function getIssueHistory(req, res) {
   );
   return sendSuccess(res, 200, result, 'Complaint history retrieved successfully');
 }
+
+export async function deleteIssue(req, res) {
+  const issueService = getIssueService(req);
+  const result = await issueService.deleteStudentIssue(
+    req.user.id,
+    req.validated.params.issueId
+  );
+  return sendSuccess(
+    res,
+    200,
+    result,
+    'Complaint removed from your dashboard successfully'
+  );
+}

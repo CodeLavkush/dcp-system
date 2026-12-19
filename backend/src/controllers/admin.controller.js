@@ -54,6 +54,20 @@ export async function rejectIssue(req, res) {
   return sendSuccess(res, 200, result, 'Complaint closed/rejected by Admin');
 }
 
+export async function deleteIssue(req, res) {
+  const issueService = getIssueService(req);
+  const result = await issueService.deleteAdminIssue(
+    req.user.id,
+    req.validated.params.issueId
+  );
+  return sendSuccess(
+    res,
+    200,
+    result,
+    'Complaint removed from your dashboard successfully'
+  );
+}
+
 export async function listWorkers(req, res) {
   const adminService = getAdminService(req);
   const workers = await adminService.listAdminWorkers(req.user.id);

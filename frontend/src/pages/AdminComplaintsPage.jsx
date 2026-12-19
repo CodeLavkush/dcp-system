@@ -5,6 +5,7 @@ import { adminApi } from '../api/endpoints.js';
 import {
   IssueActionButtons,
   IssueActionForm,
+  IssueDeleteConfirmModal,
 } from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
@@ -83,6 +84,17 @@ export default function AdminComplaintsPage() {
   const issueActions = useIssueActions({
     role: 'ADMIN',
     onSuccess: loadIssues,
+    onDelete: async (deletedIssueId) => {
+      const shouldStepBack = page > 1 && issues.length <= 1;
+      setIssues((prev) => prev.filter((item) => item.id !== deletedIssueId));
+      setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
+      if (shouldStepBack) {
+        setLoadingIssues(true);
+        setPage((prev) => Math.max(1, prev - 1));
+        return;
+      }
+      await loadIssues();
+    },
   });
 
   const openDetail = async (issueId) => {
@@ -228,6 +240,8 @@ export default function AdminComplaintsPage() {
           setDetailLoading(false);
         }}
       />
+
+      <IssueDeleteConfirmModal controller={issueActions} />
     </div>
   );
 }

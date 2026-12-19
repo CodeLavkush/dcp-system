@@ -2,24 +2,51 @@ import {
   faCheck,
   faCircleCheck,
   faPenToSquare,
+  faTrash,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { WORKER_PROGRESS_STATES } from '../utils/constants.js';
 import { useIssueEscalationExpired } from '../utils/useIssueActions.js';
+import ConfirmModal from './ConfirmModal.jsx';
 
 const ACTIVE_WORKER_STATES = ['ACCEPTED', 'IN_PROGRESS', 'ON_HOLD'];
 
 export function IssueActionButtons({ issue, role, controller }) {
   const isEscalated = useIssueEscalationExpired(issue, role);
 
-  if (!issue || issue.status !== 'REVIEW' || isEscalated || !controller) {
+  if (!issue || !controller) {
     return null;
   }
 
   const isBusy = controller.busyIssueId === issue.id;
+  const canDelete =
+    (role === 'STUDENT' || role === 'WORKER' || role === 'ADMIN') &&
+    (issue.status === 'RESOLVED' || issue.status === 'REJECTED');
+
+  if (canDelete) {
+    return (
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => controller.handleDelete(issue)}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <FontAwesomeIcon icon={faTrash} />
+        {isBusy ? 'Removing...' : 'Delete'}
+      </button>
+    );
+  }
+
+  if ((role !== 'WORKER' && role !== 'ADMIN') || issue.status !== 'REVIEW') {
+    return null;
+  }
 
   if (role === 'WORKER') {
+    if (isEscalated) {
+      return null;
+    }
+
     const showAccept = !ACTIVE_WORKER_STATES.includes(issue.workflowState);
 
     return (
@@ -72,15 +99,17 @@ export function IssueActionButtons({ issue, role, controller }) {
   if (role === 'ADMIN') {
     return (
       <>
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() => controller.handleResolve(issue)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
-        >
-          <FontAwesomeIcon icon={faCircleCheck} />
-          <span>Resolve</span>
-        </button>
+        {!isEscalated && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => controller.handleResolve(issue)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+          >
+            <FontAwesomeIcon icon={faCircleCheck} />
+            <span>Resolve</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -104,7 +133,6 @@ export function IssueActionForm({ issue, role, controller }) {
   if (
     !issue ||
     issue.status !== 'REVIEW' ||
-    isEscalated ||
     !controller ||
     controller.activeForm.issueId !== issue.id
   ) {
@@ -113,6 +141,12 @@ export function IssueActionForm({ issue, role, controller }) {
 
   const isBusy = controller.busyIssueId === issue.id;
   const { mode } = controller.activeForm;
+  const allowEscalatedAdminReject =
+    role === 'ADMIN' && mode === 'adminReject';
+
+  if (isEscalated && !allowEscalatedAdminReject) {
+    return null;
+  }
 
   if (role === 'WORKER' && mode === 'progress') {
     const stateSelectId = `progress-state-${issue.id}`;
@@ -247,4 +281,30 @@ export function IssueActionForm({ issue, role, controller }) {
   }
 
   return null;
+}
+
+export function IssueDeleteConfirmModal({ controller }) {
+  if (!controller) {
+    return null;
+  }
+
+  const targetIssue = controller.pendingDeleteIssue;
+  const isDeleting =
+    Boolean(targetIssue?.id) && controller.busyIssueId === targetIssue.id;
+
+  return (
+    <ConfirmModal
+      open={Boolean(targetIssue)}
+      title="Remove Complaint"
+      message="Are you sure you want to remove this complaint?"
+      subject={targetIssue?.title}
+      cancelLabel="Cancel"
+      confirmLabel="Remove Complaint"
+      loadingLabel="Removing..."
+      loading={isDeleting}
+      variant="danger"
+      onCancel={controller.cancelDelete}
+      onConfirm={controller.confirmDelete}
+    />
+  );
 }

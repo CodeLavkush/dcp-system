@@ -2,6 +2,10 @@ import { faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { studentApi } from '../api/endpoints.js';
+import {
+  IssueActionButtons,
+  IssueDeleteConfirmModal,
+} from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
@@ -9,6 +13,7 @@ import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { useToast } from '../store/ToastContext.jsx';
 import { ISSUE_STATUSES } from '../utils/constants.js';
+import { useIssueActions } from '../utils/useIssueActions.js';
 
 const PAGE_LIMIT = 20;
 
@@ -68,6 +73,21 @@ export default function StudentComplaintsPage() {
       active = false;
     };
   }, [statusFilter, page, toast]);
+
+  const issueActions = useIssueActions({
+    role: 'STUDENT',
+    onDelete: async (deletedIssueId) => {
+      const shouldStepBack = page > 1 && issues.length <= 1;
+      setIssues((prev) => prev.filter((item) => item.id !== deletedIssueId));
+      setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
+      if (shouldStepBack) {
+        setLoadingIssues(true);
+        setPage((prev) => Math.max(1, prev - 1));
+        return;
+      }
+      await fetchMyIssues();
+    },
+  });
 
   const openIssueDetail = async (issueId) => {
     setDetailLoading(true);
@@ -144,8 +164,15 @@ export default function StudentComplaintsPage() {
                 viewerRole={user?.role}
                 showDescription
                 showId
-                detailLabel="View Details & History"
+                detailLabel="View Details"
                 onOpenDetail={openIssueDetail}
+                footerActions={
+                  <IssueActionButtons
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
               />
             ))
           )}
@@ -167,6 +194,8 @@ export default function StudentComplaintsPage() {
           setDetailLoading(false);
         }}
       />
+
+      <IssueDeleteConfirmModal controller={issueActions} />
     </div>
   );
 }

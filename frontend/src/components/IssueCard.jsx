@@ -20,7 +20,7 @@ export default function IssueCard({
   showProgress = false,
   showImage = false,
   showId = false,
-  detailLabel = 'Details & History',
+  detailLabel = 'View Details',
 }) {
   const isAdmin = viewerRole === 'ADMIN';
   const isWorker = viewerRole === 'WORKER';

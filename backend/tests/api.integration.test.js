@@ -53,6 +53,8 @@ function createTestServices(mockPrisma, spyQueues) {
         issueService.getStudentIssueById(studentId, issueId, deps),
       getStudentIssueHistory: (studentId, issueId) =>
         issueService.getStudentIssueHistory(studentId, issueId, deps),
+      deleteStudentIssue: (studentId, issueId) =>
+        issueService.deleteStudentIssue(studentId, issueId, deps),
       getWorkerDashboard: (workerId) =>
         issueService.getWorkerDashboard(workerId, deps),
       listWorkerIssues: (workerId, q) =>
@@ -67,6 +69,8 @@ function createTestServices(mockPrisma, spyQueues) {
         issueService.updateWorkerIssueStatus(workerId, issueId, p, deps),
       resolveWorkerIssue: (workerId, issueId, p) =>
         issueService.resolveWorkerIssue(workerId, issueId, p, deps),
+      deleteWorkerIssue: (workerId, issueId) =>
+        issueService.deleteWorkerIssue(workerId, issueId, deps),
       getAdminDashboard: (adminId) => issueService.getAdminDashboard(adminId, deps),
       listAdminIssues: (adminId, q) => issueService.listAdminIssues(adminId, q, deps),
       getAdminIssueById: (adminId, issueId) =>
@@ -75,6 +79,8 @@ function createTestServices(mockPrisma, spyQueues) {
         issueService.resolveAdminIssue(adminId, issueId, p, deps),
       rejectAdminIssue: (adminId, issueId, p) =>
         issueService.rejectAdminIssue(adminId, issueId, p, deps),
+      deleteAdminIssue: (adminId, issueId) =>
+        issueService.deleteAdminIssue(adminId, issueId, deps),
     },
     admin: {
       listAdminWorkers: (adminId) => adminService.listAdminWorkers(adminId, deps),
@@ -933,9 +939,9 @@ describe('DCP Backend API Integration Tests', () => {
 
     // 4. Role-specific escalation visibility & backend mutation guards:
     // - Worker escalation (MIDDLE / middle deadline elapsed) blocks Worker actions (400)
-    //   while allowing Admin actions (200)
-    // - Admin escalation (TOP / top deadline elapsed) blocks both Worker and Admin actions (400)
-    // - Both levels triggered blocks both Worker and Admin actions (400)
+    //   while allowing Admin resolve and reject actions (200)
+    // - Top-Level escalation (TOP / top deadline elapsed / both) blocks Worker actions (400)
+    //   and blocks Admin resolve (400), while still allowing Admin reject with reason (200)
     // - Non-escalated issues retain all actions (200)
     const escMidCreate = await request(app)
       .post('/api/v1/issues')
@@ -1103,28 +1109,107 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(adminRejectAfterMiddleDeadline.body.data.status, 'REJECTED');
     assert.ok(adminRejectAfterMiddleDeadline.body.data.timer.stoppedAt);
 
-    // Top-level escalation (TOP sent, top deadline elapsed, or both MIDDLE and TOP triggered)
-    // must block Admin actions as well (400).
-    for (const adminBlockedId of [escTopId, escTopDeadlineId, escBothId]) {
+    // Top-level escalation (TOP sent, top deadline elapsed, or both MIDDLE and TOP triggered):
+    // - Admin Resolve must stay blocked (400)
+    // - Wrong Admin tenant (403) and invalid rejection reasons (400) must be rejected
+    // - Admin Reject with valid reason must succeed (200), preserve escalation flags,
+    //   stop timer, cancel jobs, record ADMIN_REJECTED history, block re-rejection (400),
+    //   and remain soft-deletable.
+    const admin2Login = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: 'OtherAdminSecret2026!' });
+    const admin2Token = admin2Login.body.data.accessToken;
+
+    assert.equal(
+      (
+        await request(app)
+          .patch(`/api/v1/admin/issues/${escTopId}/reject`)
+          .set('Authorization', `Bearer ${admin2Token}`)
+          .send({ reason: 'Unauthorized cross-tenant rejection' })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(app)
+          .patch(`/api/v1/admin/issues/${escTopId}/reject`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ reason: 'no' })
+      ).status,
+      400
+    );
+
+    const topRejectExpectations = [
+      { id: escTopId, expectedMiddle: false, expectedTop: true },
+      { id: escTopDeadlineId, expectedMiddle: false, expectedTop: false },
+      { id: escBothId, expectedMiddle: true, expectedTop: true },
+    ];
+
+    for (const { id: topId, expectedMiddle, expectedTop } of topRejectExpectations) {
       assert.equal(
         (
           await request(app)
-            .patch(`/api/v1/admin/issues/${adminBlockedId}/resolve`)
+            .patch(`/api/v1/admin/issues/${topId}/resolve`)
             .set('Authorization', `Bearer ${adminToken}`)
             .send({})
         ).status,
         400
       );
+
+      const reason = `Closed after top escalation (${topId.slice(0, 6)})`;
+      const rejectAfterTop = await request(app)
+        .patch(`/api/v1/admin/issues/${topId}/reject`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason });
+
+      assert.equal(rejectAfterTop.status, 200);
+      assert.equal(rejectAfterTop.body.data.status, 'REJECTED');
+      assert.equal(rejectAfterTop.body.data.workflowState, 'REJECTED');
+      assert.equal(rejectAfterTop.body.data.adminRejectionReason, reason);
+      assert.ok(rejectAfterTop.body.data.timer.stoppedAt);
+      assert.ok(spyQueues.cancelledEscalations.includes(topId));
+      assert.equal(rejectAfterTop.body.data.escalation.middleSent, expectedMiddle);
+      assert.equal(rejectAfterTop.body.data.escalation.topSent, expectedTop);
+
+      const detailRes = await request(app)
+        .get(`/api/v1/admin/issues/${topId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      assert.equal(detailRes.status, 200);
+      assert.ok(
+        detailRes.body.data.history.some(
+          (e) => e.type === 'ADMIN_REJECTED' && e.details?.reason === reason
+        )
+      );
+
+      // Already rejected complaint cannot be rejected again (400)
       assert.equal(
         (
           await request(app)
-            .patch(`/api/v1/admin/issues/${adminBlockedId}/reject`)
+            .patch(`/api/v1/admin/issues/${topId}/reject`)
             .set('Authorization', `Bearer ${adminToken}`)
-            .send({ reason: 'Should be locked' })
+            .send({ reason: 'Duplicate rejection attempt' })
         ).status,
         400
       );
     }
+
+    // Soft deletion continues working after Admin rejects a Top-Level escalated complaint
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/admin/issues/${escTopId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/admin/issues/${escTopId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+      ).status,
+      404
+    );
 
     // Non-escalated issue on the same dashboard remains fully actionable
     const freshWorkerView = await request(app)
@@ -1153,6 +1238,17 @@ describe('DCP Backend API Integration Tests', () => {
       .send({ resolutionNote: 'Resolved before escalation' });
     assert.equal(freshAdminResolveRes.status, 200);
     assert.equal(freshAdminResolveRes.body.data.status, 'RESOLVED');
+
+    // Already resolved complaint cannot be rejected (400)
+    assert.equal(
+      (
+        await request(app)
+          .patch(`/api/v1/admin/issues/${freshId}/reject`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ reason: 'Cannot reject resolved complaint' })
+      ).status,
+      400
+    );
   });
 
   it('serves accurate, role-scoped student and worker overview dashboards without leaking private fields', async () => {
@@ -1410,5 +1506,417 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(wDashJson.includes('Lab sink clogged'), false);
     assert.equal(wDashJson.includes('private-hod@college.edu'), false);
     assert.equal(wDashJson.includes('private-principal@college.edu'), false);
+  });
+
+  it('supports independent role-based soft deletion exclusively for RESOLVED and REJECTED issues', async () => {
+    const admin1Login = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: adminSecret });
+    const admin1Token = admin1Login.body.data.accessToken;
+
+    const admin2Login = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: 'OtherAdminSecret2026!' });
+    const admin2Token = admin2Login.body.data.accessToken;
+
+    const w1Res = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${admin1Token}`)
+      .send({
+        firstName: 'Soft',
+        lastName: 'Worker1',
+        email: 'soft-w1@college.edu',
+        password: 'WorkerPass123!',
+        role: 'ELECTRICIAN',
+      });
+    const w1Id = w1Res.body.data.worker.id;
+
+    const w2Res = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${admin1Token}`)
+      .send({
+        firstName: 'Soft',
+        lastName: 'Worker2',
+        email: 'soft-w2@college.edu',
+        password: 'WorkerPass123!',
+        role: 'PLUMBER',
+      });
+
+    const roomRes = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${admin1Token}`)
+      .send({
+        roomNo: 404,
+        roomType: 'CLASSROOM',
+        floorNo: 4,
+        buildingType: 'NEW',
+        workerIds: [w1Id],
+      });
+    const roomId = roomRes.body.data.room.id;
+
+    const s1Reg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Neha',
+        lastName: 'Verma',
+        email: 'soft-s1@college.edu',
+        password: 'Password123!',
+      });
+    const s1Token = s1Reg.body.data.accessToken;
+
+    const s2Reg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Rohan',
+        lastName: 'Mehta',
+        email: 'soft-s2@college.edu',
+        password: 'Password123!',
+      });
+    const s2Token = s2Reg.body.data.accessToken;
+
+    const w1Token = (
+      await request(app)
+        .post('/api/v1/auth/worker/login')
+        .send({ email: 'soft-w1@college.edu', password: 'WorkerPass123!' })
+    ).body.data.accessToken;
+
+    const w2Token = (
+      await request(app)
+        .post('/api/v1/auth/worker/login')
+        .send({ email: 'soft-w2@college.edu', password: 'WorkerPass123!' })
+    ).body.data.accessToken;
+
+    assert.equal(w2Res.status, 201);
+
+    // Create 4 issues for Student 1 / Worker 1 / Admin 1
+    const ongoingId = (
+      await request(app)
+        .post('/api/v1/issues')
+        .set('Authorization', `Bearer ${s1Token}`)
+        .send({ roomId, workerId: w1Id, title: 'Ongoing fan noise' })
+    ).body.data.issueId;
+
+    const resolvedId = (
+      await request(app)
+        .post('/api/v1/issues')
+        .set('Authorization', `Bearer ${s1Token}`)
+        .send({ roomId, workerId: w1Id, title: 'Resolved bulb swap' })
+    ).body.data.issueId;
+
+    const rejectedId = (
+      await request(app)
+        .post('/api/v1/issues')
+        .set('Authorization', `Bearer ${s1Token}`)
+        .send({ roomId, workerId: w1Id, title: 'Rejected cosmetic paint' })
+    ).body.data.issueId;
+
+    const escalatedResolvedId = (
+      await request(app)
+        .post('/api/v1/issues')
+        .set('Authorization', `Bearer ${s1Token}`)
+        .send({ roomId, workerId: w1Id, title: 'Escalated then resolved AC' })
+    ).body.data.issueId;
+
+    // Move issues into target lifecycle states
+    await request(app)
+      .patch(`/api/v1/worker/issues/${resolvedId}/resolve`)
+      .set('Authorization', `Bearer ${w1Token}`)
+      .send({ resolutionNote: 'Replaced LED bulb' });
+
+    await request(app)
+      .patch(`/api/v1/admin/issues/${rejectedId}/reject`)
+      .set('Authorization', `Bearer ${admin1Token}`)
+      .send({ reason: 'Not a maintenance fault' });
+
+    await issueMetadata.updateIssueMetadata(escalatedResolvedId, {
+      escalation: {
+        middleSent: true,
+        middleSentAt: new Date(Date.now() - 60000).toISOString(),
+      },
+    });
+    const escalatedResolveRes = await request(app)
+      .patch(`/api/v1/admin/issues/${escalatedResolvedId}/resolve`)
+      .set('Authorization', `Bearer ${admin1Token}`)
+      .send({ resolutionNote: 'Serviced compressor' });
+    assert.equal(escalatedResolveRes.status, 200);
+    assert.equal(escalatedResolveRes.body.data.status, 'RESOLVED');
+
+    // 10. Ongoing REVIEW issue cannot be deleted by any role
+    for (const [url, token] of [
+      [`/api/v1/issues/${ongoingId}`, s1Token],
+      [`/api/v1/worker/issues/${ongoingId}`, w1Token],
+      [`/api/v1/admin/issues/${ongoingId}`, admin1Token],
+    ]) {
+      const res = await request(app)
+        .delete(url)
+        .set('Authorization', `Bearer ${token}`);
+      assert.equal(res.status, 400);
+    }
+
+    // 7, 8, 9. Ownership and tenant isolation enforcement
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${s2Token}`)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/worker/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${w2Token}`)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/admin/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${admin2Token}`)
+      ).status,
+      403
+    );
+    const missingId = '00000000-0000-4000-8000-000000000099';
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/issues/${missingId}`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      404
+    );
+
+    // Baseline KPI counts before deletions (4 issues: 1 REVIEW, 2 RESOLVED, 1 REJECTED)
+    assert.deepEqual(
+      (
+        await request(app)
+          .get('/api/v1/issues/my/dashboard')
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).body.data.stats,
+      {
+        totalSubmitted: 4,
+        underReview: 1,
+        assignedToWorker: 1,
+        routedToAdmin: 0,
+        resolved: 2,
+        rejected: 1,
+      }
+    );
+
+    // 1, 2, 11. Student deletes resolved + rejected issues -> hidden only for Student
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/issues/${rejectedId}`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      200
+    );
+
+    // 14. Repeated delete by Student is safe and does not alter Worker/Admin timestamps
+    const repeatStudentDel = await request(app)
+      .delete(`/api/v1/issues/${resolvedId}`)
+      .set('Authorization', `Bearer ${s1Token}`);
+    assert.ok([200, 404].includes(repeatStudentDel.status));
+
+    // Student list, detail, history & KPI exclude deleted issues
+    const sList = await request(app)
+      .get('/api/v1/issues/my')
+      .set('Authorization', `Bearer ${s1Token}`);
+    assert.deepEqual(
+      sList.body.data.items.map((item) => item.id).sort(),
+      [escalatedResolvedId, ongoingId].sort()
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      404
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/issues/${resolvedId}/history`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      404
+    );
+    assert.deepEqual(
+      (
+        await request(app)
+          .get('/api/v1/issues/my/dashboard')
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).body.data.stats,
+      {
+        totalSubmitted: 2,
+        underReview: 1,
+        assignedToWorker: 1,
+        routedToAdmin: 0,
+        resolved: 1,
+        rejected: 0,
+      }
+    );
+
+    // Worker and Admin still see all 4 issues with full KPI counts
+    assert.equal(
+      (
+        await request(app)
+          .get('/api/v1/worker/dashboard')
+          .set('Authorization', `Bearer ${w1Token}`)
+      ).body.data.stats.totalAssigned,
+      4
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${admin1Token}`)
+      ).body.data.stats.totalIssues,
+      4
+    );
+
+    // 3, 4, 12, 16. Worker deletes rejected + escalatedResolved issues -> hidden only for Worker
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/worker/issues/${rejectedId}`)
+          .set('Authorization', `Bearer ${w1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/worker/issues/${escalatedResolvedId}`)
+          .set('Authorization', `Bearer ${w1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/worker/issues/${rejectedId}`)
+          .set('Authorization', `Bearer ${w1Token}`)
+      ).status,
+      404
+    );
+    const wDashAfter = (
+      await request(app)
+        .get('/api/v1/worker/dashboard')
+        .set('Authorization', `Bearer ${w1Token}`)
+    ).body.data.stats;
+    assert.equal(wDashAfter.totalAssigned, 2);
+    assert.equal(wDashAfter.resolved, 1);
+    assert.equal(wDashAfter.rejected, 0);
+
+    // Student still sees escalatedResolvedId & Admin still sees all 4
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/issues/${escalatedResolvedId}`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${admin1Token}`)
+      ).body.data.stats.totalIssues,
+      4
+    );
+
+    // 5, 6, 13. Admin deletes resolvedId + rejectedId -> hidden only for Admin; DB + metadata preserved
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/admin/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${admin1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .delete(`/api/v1/admin/issues/${rejectedId}`)
+          .set('Authorization', `Bearer ${admin1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/admin/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${admin1Token}`)
+      ).status,
+      404
+    );
+    const adminDashAfter = (
+      await request(app)
+        .get('/api/v1/admin/dashboard')
+        .set('Authorization', `Bearer ${admin1Token}`)
+    ).body.data.stats;
+    assert.equal(adminDashAfter.totalIssues, 2);
+    assert.equal(adminDashAfter.openIssues, 1);
+    assert.equal(adminDashAfter.resolvedIssues, 1);
+
+    const adminListAfter = await request(app)
+      .get('/api/v1/admin/issues')
+      .set('Authorization', `Bearer ${admin1Token}`);
+    assert.deepEqual(
+      adminListAfter.body.data.items.map((item) => item.id).sort(),
+      [escalatedResolvedId, ongoingId].sort()
+    );
+    const adminRejectedAfter = await request(app)
+      .get('/api/v1/admin/issues?status=REJECTED')
+      .set('Authorization', `Bearer ${admin1Token}`);
+    assert.equal(adminRejectedAfter.body.data.items.length, 0);
+
+    // Worker still sees resolvedId, Student still sees escalatedResolvedId
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/worker/issues/${resolvedId}`)
+          .set('Authorization', `Bearer ${w1Token}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(app)
+          .get(`/api/v1/issues/${escalatedResolvedId}`)
+          .set('Authorization', `Bearer ${s1Token}`)
+      ).status,
+      200
+    );
+
+    // Underlying DB rows, status, independent timestamps, and history remain intact
+    const resolvedRow = await mockPrisma.issue.findUnique({ where: { id: resolvedId } });
+    assert.ok(resolvedRow);
+    assert.equal(resolvedRow.status, 'RESOLVED');
+    assert.ok(resolvedRow.student_deleted_at instanceof Date);
+    assert.equal(resolvedRow.worker_deleted_at, null);
+    assert.ok(resolvedRow.admin_deleted_at instanceof Date);
+
+    const rejectedRow = await mockPrisma.issue.findUnique({ where: { id: rejectedId } });
+    assert.ok(rejectedRow);
+    assert.equal(rejectedRow.status, 'REJECTED');
+    assert.ok(rejectedRow.student_deleted_at instanceof Date);
+    assert.ok(rejectedRow.worker_deleted_at instanceof Date);
+    assert.ok(rejectedRow.admin_deleted_at instanceof Date);
+    assert.ok((await issueMetadata.getIssueHistory(resolvedId)).length > 0);
   });
 });

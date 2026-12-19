@@ -46,6 +46,18 @@ export const workerPaths = {
         404: { description: 'Complaint not found' },
       },
     },
+    delete: {
+      tags: ['Worker'],
+      summary: 'Soft delete an assigned RESOLVED or REJECTED complaint from the worker view',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      parameters: [issueIdParam],
+      responses: {
+        200: { description: 'Complaint removed from worker view' },
+        400: { description: 'Only RESOLVED or REJECTED complaints can be removed' },
+        403: { description: 'Complaint is not assigned to this worker' },
+        404: { description: 'Complaint not found' },
+      },
+    },
   },
   '/api/v1/worker/issues/{issueId}/accept': {
     patch: {

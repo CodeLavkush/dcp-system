@@ -120,6 +120,18 @@ export const studentPaths = {
         404: { description: 'Complaint not found' },
       },
     },
+    delete: {
+      tags: ['Student'],
+      summary: 'Soft delete a RESOLVED or REJECTED complaint from the student view',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      parameters: [uuidParam('issueId', 'Complaint UUID')],
+      responses: {
+        200: { description: 'Complaint removed from student view' },
+        400: { description: 'Only RESOLVED or REJECTED complaints can be removed' },
+        403: { description: 'Complaint belongs to another student' },
+        404: { description: 'Complaint not found' },
+      },
+    },
   },
   '/api/v1/issues/{issueId}/history': {
     get: {
