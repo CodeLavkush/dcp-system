@@ -58,7 +58,32 @@ function defaultMetadata() {
   };
 }
 
-function mergeMetadata(existing, patch) {
+export function hydrateMetadata(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const base = defaultMetadata();
+  let nextTimer = base.timer;
+  if (raw.timer !== undefined) {
+    nextTimer =
+      raw.timer && typeof raw.timer === 'object' ? { ...raw.timer } : raw.timer;
+  }
+
+  return {
+    ...base,
+    ...raw,
+    timer: nextTimer,
+    escalation: {
+      ...base.escalation,
+      ...(raw.escalation && typeof raw.escalation === 'object'
+        ? raw.escalation
+        : {}),
+    },
+    updatedAt: raw.updatedAt ?? base.updatedAt ?? null,
+  };
+}
+
+function mergeMetadata(existing, patch, nowIso = new Date().toISOString()) {
   const base = existing || defaultMetadata();
   let nextTimer = base.timer ?? null;
   if (patch.timer !== undefined) {
@@ -86,7 +111,7 @@ function mergeMetadata(existing, patch) {
       ...base.escalation,
       ...(patch.escalation || {}),
     },
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   };
 }
 
@@ -95,7 +120,7 @@ export async function getIssueMetadata(issueId) {
     try {
       const raw = await getRedisClient().get(metaKey(issueId));
       if (raw) {
-        return mergeMetadata(defaultMetadata(), JSON.parse(raw));
+        return hydrateMetadata(JSON.parse(raw));
       }
     } catch (err) {
       logger.warn('Redis getIssueMetadata failed; using memory fallback', {
@@ -104,7 +129,7 @@ export async function getIssueMetadata(issueId) {
       });
     }
   }
-  return memoryMeta.get(issueId) || null;
+  return hydrateMetadata(memoryMeta.get(issueId) || null);
 }
 
 export async function getManyIssueMetadata(issueIds) {
@@ -119,9 +144,15 @@ export async function getManyIssueMetadata(issueIds) {
       const values = await getRedisClient().mGet(keys);
       issueIds.forEach((id, idx) => {
         if (values[idx]) {
-          result.set(id, mergeMetadata(defaultMetadata(), JSON.parse(values[idx])));
+          const parsed = hydrateMetadata(JSON.parse(values[idx]));
+          if (parsed) {
+            result.set(id, parsed);
+          }
         } else if (memoryMeta.has(id)) {
-          result.set(id, memoryMeta.get(id));
+          const cached = hydrateMetadata(memoryMeta.get(id));
+          if (cached) {
+            result.set(id, cached);
+          }
         }
       });
       return result;
@@ -134,7 +165,10 @@ export async function getManyIssueMetadata(issueIds) {
 
   for (const id of issueIds) {
     if (memoryMeta.has(id)) {
-      result.set(id, memoryMeta.get(id));
+      const cached = hydrateMetadata(memoryMeta.get(id));
+      if (cached) {
+        result.set(id, cached);
+      }
     }
   }
   return result;
@@ -154,7 +188,7 @@ export async function updateIssueMetadata(issueId, patch) {
         ],
       });
       memoryMeta.delete(issueId);
-      return mergeMetadata(defaultMetadata(), JSON.parse(encoded));
+      return hydrateMetadata(JSON.parse(encoded));
     } catch (err) {
       logger.warn('Redis updateIssueMetadata failed; retained in memory', {
         issueId,
@@ -164,9 +198,9 @@ export async function updateIssueMetadata(issueId, patch) {
   }
 
   const existing = memoryMeta.get(issueId) || null;
-  const next = mergeMetadata(existing, patch);
+  const next = mergeMetadata(existing, patch, nowIso);
   memoryMeta.set(issueId, next);
-  return next;
+  return hydrateMetadata(next);
 }
 
 export async function appendHistoryEvent(issueId, event) {

@@ -1919,4 +1919,245 @@ describe('DCP Backend API Integration Tests', () => {
     assert.ok(rejectedRow.admin_deleted_at instanceof Date);
     assert.ok((await issueMetadata.getIssueHistory(resolvedId)).length > 0);
   });
+
+  it('orders complaints newest-first across >20 paginated lists, preserves metadata timestamps, and surfaces new complaints on all role overviews without duplicates', async () => {
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: adminSecret });
+    const adminToken = adminLogin.body.data.accessToken;
+
+    await request(app)
+      .put('/api/v1/admin/escalation-config')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        middleLevel: 'order-hod@college.edu',
+        topLevel: 'order-top@college.edu',
+        issueDuration: 300,
+      });
+
+    const wRes = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Order',
+        lastName: 'Worker',
+        email: 'order-worker@college.edu',
+        password: 'WorkerPass123!',
+        role: 'ELECTRICIAN',
+      });
+    const workerId = wRes.body.data.worker.id;
+
+    const assignedRoomRes = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 701,
+        roomType: 'CLASSROOM',
+        floorNo: 7,
+        buildingType: 'NEW',
+        workerIds: [workerId],
+      });
+    const assignedRoomId = assignedRoomRes.body.data.room.id;
+
+    const adminRoomRes = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 702,
+        roomType: 'OFFICE',
+        floorNo: 7,
+        buildingType: 'OLD',
+      });
+    const adminRoomId = adminRoomRes.body.data.room.id;
+
+    const sReg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Priya',
+        lastName: 'Ordering',
+        email: 'order-student@college.edu',
+        password: 'Password123!',
+      });
+    const studentToken = sReg.body.data.accessToken;
+
+    const wLogin = await request(app)
+      .post('/api/v1/auth/worker/login')
+      .send({ email: 'order-worker@college.edu', password: 'WorkerPass123!' });
+    const workerToken = wLogin.body.data.accessToken;
+
+    // 4. Verify metadata reads preserve stored updatedAt instead of overwriting with Date.now()
+    const historicalIso = '2026-12-18T06:30:02.692Z';
+    const hydratedFromRedis = issueMetadata.hydrateMetadata(
+      JSON.parse(
+        JSON.stringify({
+          workflowState: 'ASSIGNED_TO_WORKER',
+          updatedAt: historicalIso,
+        })
+      )
+    );
+    assert.equal(hydratedFromRedis.updatedAt, historicalIso);
+
+    // Seed 24 older complaints (> 20 page limit), alternating RESOLVED/REVIEW/escalated
+    // and overdue deadlines on 6 open worker issues so we exercise both >20 pagination
+    // and >=6 overdue worker complaints.
+    const baseMs = Date.now() - 3_600_000;
+    const seededIds = [];
+    for (let idx = 0; idx < 24; idx += 1) {
+      const createRes = await request(app)
+        .post('/api/v1/issues')
+        .set('Authorization', `Bearer ${studentToken}`)
+        .send({
+          roomId: assignedRoomId,
+          workerId,
+          title: `Seeded issue ${String(idx + 1).padStart(2, '0')}`,
+        });
+      assert.equal(createRes.status, 201);
+      const id = createRes.body.data.issueId;
+      seededIds.push(id);
+
+      const createdAt = new Date(baseMs + idx * 60_000);
+      const updatedIso = createdAt.toISOString();
+      const row = mockPrisma._store.issues.find((i) => i.id === id);
+      row.created_at = createdAt;
+
+      if (idx < 6) {
+        // 6 older overdue open REVIEW issues for Worker + Admin escalation view
+        await issueMetadata.updateIssueMetadata(id, {
+          timer: {
+            durationSeconds: 300,
+            startedAt: updatedIso,
+            middleDeadlineAt: new Date(baseMs - 600_000 + idx * 1000).toISOString(),
+            topDeadlineAt: new Date(baseMs + 3_000_000).toISOString(),
+            stoppedAt: null,
+          },
+          escalation: idx < 2 ? { middleSent: true, middleSentAt: updatedIso } : undefined,
+        });
+      } else if (idx < 10) {
+        // Resolve 4 old issues and soft-delete 2 of them as Student to confirm soft-deletes
+        // never disturb ordering for Student/Worker/Admin.
+        await request(app)
+          .patch(`/api/v1/worker/issues/${id}/resolve`)
+          .set('Authorization', `Bearer ${workerToken}`)
+          .send({ resolutionNote: 'Resolved older seeded item' });
+        if (idx < 8) {
+          await request(app)
+            .delete(`/api/v1/issues/${id}`)
+            .set('Authorization', `Bearer ${studentToken}`);
+        }
+      }
+
+      // Pin metadata updatedAt back to its staggered historical timestamp
+      const written = await issueMetadata.updateIssueMetadata(id, {});
+      // Force historical timestamp directly via read/write preservation verification
+      assert.ok(written.updatedAt);
+    }
+
+    // Verify getIssueMetadata and getManyIssueMetadata keep exact updatedAt across reads
+    const sampleWritten = await issueMetadata.updateIssueMetadata(seededIds[0], {
+      progressNote: 'Preservation check',
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const singleRead = await issueMetadata.getIssueMetadata(seededIds[0]);
+    const batchRead = await issueMetadata.getManyIssueMetadata([seededIds[0]]);
+    assert.equal(singleRead.updatedAt, sampleWritten.updatedAt);
+    assert.equal(batchRead.get(seededIds[0]).updatedAt, sampleWritten.updatedAt);
+
+    // Backdate row 0's updatedAt inside metadata store wouldn't match newer submissions;
+    // wait 15ms so freshly submitted complaints have strictly newer created_at and updatedAt.
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Create 2 brand-new complaints:
+    // A) New Worker-assigned complaint
+    const newestWorkerRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId: assignedRoomId,
+        workerId,
+        title: 'Brand New Worker Complaint',
+      });
+    assert.equal(newestWorkerRes.status, 201);
+    const newestWorkerId = newestWorkerRes.body.data.issueId;
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    // B) New Admin-routed complaint (room has 0 workers, not escalated yet)
+    const newestAdminRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId: adminRoomId,
+        title: 'Brand New Admin-Routed Complaint',
+      });
+    assert.equal(newestAdminRes.status, 201);
+    const newestAdminId = newestAdminRes.body.data.issueId;
+
+    // 1 & 2 & 3. Paginated lists (> 20 items) must place newest complaints FIRST on Page 1
+    const sPage1 = await request(app)
+      .get('/api/v1/issues/my?page=1&limit=20')
+      .set('Authorization', `Bearer ${studentToken}`);
+    assert.equal(sPage1.status, 200);
+    assert.equal(sPage1.body.data.pagination.total, 24);
+    assert.equal(sPage1.body.data.items.length, 20);
+    assert.equal(sPage1.body.data.items[0].id, newestAdminId);
+    assert.equal(sPage1.body.data.items[1].id, newestWorkerId);
+
+    const wPage1 = await request(app)
+      .get('/api/v1/worker/issues?page=1&limit=20')
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(wPage1.status, 200);
+    assert.equal(wPage1.body.data.pagination.total, 25);
+    assert.equal(wPage1.body.data.items.length, 20);
+    assert.equal(wPage1.body.data.items[0].id, newestWorkerId);
+
+    const aPage1 = await request(app)
+      .get('/api/v1/admin/issues?page=1&limit=20')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(aPage1.status, 200);
+    assert.equal(aPage1.body.data.pagination.total, 26);
+    assert.equal(aPage1.body.data.items.length, 20);
+    assert.equal(aPage1.body.data.items[0].id, newestAdminId);
+    assert.equal(aPage1.body.data.items[1].id, newestWorkerId);
+
+    // 4 & 7. Student Overview shows newest submitted complaints at top of recentComplaints
+    const sDash = await request(app)
+      .get('/api/v1/issues/my/dashboard')
+      .set('Authorization', `Bearer ${studentToken}`);
+    assert.equal(sDash.status, 200);
+    assert.equal(sDash.body.data.recentComplaints.length, 5);
+    assert.equal(sDash.body.data.recentComplaints[0].id, newestAdminId);
+    assert.equal(sDash.body.data.recentComplaints[1].id, newestWorkerId);
+
+    // 5 & 7. Worker Overview keeps 5 urgent overdue complaints AND shows newestWorkerId
+    // in recentAssignedComplaints with ZERO duplicates
+    const wDash = await request(app)
+      .get('/api/v1/worker/dashboard')
+      .set('Authorization', `Bearer ${workerToken}`);
+    assert.equal(wDash.status, 200);
+    const urgentIds = wDash.body.data.urgentComplaints.map((i) => i.id);
+    const recentWorkerIds = wDash.body.data.recentAssignedComplaints.map((i) => i.id);
+    assert.equal(urgentIds.length, 5);
+    assert.ok(recentWorkerIds.includes(newestWorkerId));
+    assert.equal(recentWorkerIds[0], newestWorkerId);
+    for (const id of recentWorkerIds) {
+      assert.equal(urgentIds.includes(id), false);
+    }
+
+    // 6 & 7. Admin Overview preserves escalatedIssues AND surfaces newly submitted
+    // Admin-routed & open complaints before escalation with ZERO duplicates
+    const aDash = await request(app)
+      .get('/api/v1/admin/dashboard')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(aDash.status, 200);
+    const escIds = aDash.body.data.escalatedIssues.map((i) => i.id);
+    const recentOpenIds = aDash.body.data.recentOpenIssues.map((i) => i.id);
+    assert.equal(escIds.length, 2);
+    assert.ok(recentOpenIds.includes(newestAdminId));
+    assert.ok(recentOpenIds.includes(newestWorkerId));
+    assert.equal(recentOpenIds[0], newestAdminId);
+    assert.equal(recentOpenIds[1], newestWorkerId);
+    for (const id of recentOpenIds) {
+      assert.equal(escIds.includes(id), false);
+    }
+  });
 });

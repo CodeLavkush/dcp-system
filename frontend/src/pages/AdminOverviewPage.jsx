@@ -29,6 +29,7 @@ export default function AdminOverviewPage() {
   const [stats, setStats] = useState(null);
   const [escalationConfig, setEscalationConfig] = useState(null);
   const [escalatedIssues, setEscalatedIssues] = useState([]);
+  const [recentOpenIssues, setRecentOpenIssues] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const [detailIssue, setDetailIssue] = useState(null);
@@ -41,6 +42,7 @@ export default function AdminOverviewPage() {
       setStats(dashData.stats || null);
       setEscalationConfig(dashData.escalationConfig || null);
       setEscalatedIssues(dashData.escalatedIssues || []);
+      setRecentOpenIssues(dashData.recentOpenIssues || []);
     } catch (err) {
       toast.apiError(err, 'Failed to load admin overview');
     } finally {
@@ -57,6 +59,7 @@ export default function AdminOverviewPage() {
         setStats(dashData.stats || null);
         setEscalationConfig(dashData.escalationConfig || null);
         setEscalatedIssues(dashData.escalatedIssues || []);
+        setRecentOpenIssues(dashData.recentOpenIssues || []);
       })
       .catch((err) => {
         if (active) {
@@ -79,6 +82,9 @@ export default function AdminOverviewPage() {
       setEscalatedIssues((prev) =>
         prev.filter((item) => item.id !== deletedIssueId)
       );
+      setRecentOpenIssues((prev) =>
+        prev.filter((item) => item.id !== deletedIssueId)
+      );
       setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
       await loadOverview();
     },
@@ -96,6 +102,31 @@ export default function AdminOverviewPage() {
       setDetailLoading(false);
     }
   };
+
+  const renderIssueCard = (issue) => (
+    <IssueCard
+      key={issue.id}
+      issue={issue}
+      viewerRole={user?.role}
+      showTimer
+      showProgress
+      onOpenDetail={openDetail}
+      footerActions={
+        <IssueActionButtons
+          issue={issue}
+          role={user?.role}
+          controller={issueActions}
+        />
+      }
+      belowFooter={
+        <IssueActionForm
+          issue={issue}
+          role={user?.role}
+          controller={issueActions}
+        />
+      }
+    />
+  );
 
   return (
     <div className="space-y-5">
@@ -196,30 +227,42 @@ export default function AdminOverviewPage() {
           </p>
         ) : (
           <div className="space-y-3">
-            {escalatedIssues.map((issue) => (
-              <IssueCard
-                key={issue.id}
-                issue={issue}
-                viewerRole={user?.role}
-                showTimer
-                showProgress
-                onOpenDetail={openDetail}
-                footerActions={
-                  <IssueActionButtons
-                    issue={issue}
-                    role={user?.role}
-                    controller={issueActions}
-                  />
-                }
-                belowFooter={
-                  <IssueActionForm
-                    issue={issue}
-                    role={user?.role}
-                    controller={issueActions}
-                  />
-                }
-              />
-            ))}
+            {escalatedIssues.map(renderIssueCard)}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-900">
+              Recent Open Complaints
+            </h2>
+            <p className="text-xs text-slate-500">
+              Newly submitted and Admin-routed open complaints not yet
+              escalated.
+            </p>
+          </div>
+          <Link
+            to="/admin/complaints"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:underline"
+          >
+            <FontAwesomeIcon icon={faClipboardList} />
+            <span>View All Complaints</span>
+          </Link>
+        </div>
+
+        {loading ? (
+          <p className="py-6 text-center text-sm text-slate-500">
+            Loading overview data...
+          </p>
+        ) : recentOpenIssues.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">
+            No pending non-escalated complaints right now.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {recentOpenIssues.map(renderIssueCard)}
           </div>
         )}
       </section>

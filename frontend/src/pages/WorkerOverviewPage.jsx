@@ -34,6 +34,7 @@ export default function WorkerOverviewPage() {
   const [responseWindowSeconds, setResponseWindowSeconds] = useState(null);
   const [assignedRooms, setAssignedRooms] = useState([]);
   const [urgentComplaints, setUrgentComplaints] = useState([]);
+  const [recentAssignedComplaints, setRecentAssignedComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const [detailIssue, setDetailIssue] = useState(null);
@@ -47,6 +48,7 @@ export default function WorkerOverviewPage() {
       setResponseWindowSeconds(dashData.responseWindowSeconds ?? null);
       setAssignedRooms(dashData.assignedRooms || []);
       setUrgentComplaints(dashData.urgentComplaints || []);
+      setRecentAssignedComplaints(dashData.recentAssignedComplaints || []);
     } catch (err) {
       toast.apiError(err, 'Failed to load worker overview');
     } finally {
@@ -64,6 +66,7 @@ export default function WorkerOverviewPage() {
         setResponseWindowSeconds(dashData.responseWindowSeconds ?? null);
         setAssignedRooms(dashData.assignedRooms || []);
         setUrgentComplaints(dashData.urgentComplaints || []);
+        setRecentAssignedComplaints(dashData.recentAssignedComplaints || []);
       })
       .catch((err) => {
         if (active) {
@@ -84,6 +87,9 @@ export default function WorkerOverviewPage() {
     onSuccess: loadOverview,
     onDelete: async (deletedIssueId) => {
       setUrgentComplaints((prev) =>
+        prev.filter((item) => item.id !== deletedIssueId)
+      );
+      setRecentAssignedComplaints((prev) =>
         prev.filter((item) => item.id !== deletedIssueId)
       );
       setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
@@ -125,6 +131,33 @@ export default function WorkerOverviewPage() {
     }
     return 'Deadline elapsed • not formally escalated yet';
   };
+
+  const renderComplaintCard = (issue) => (
+    <IssueCard
+      key={issue.id}
+      issue={issue}
+      viewerRole={user?.role}
+      showTimer
+      showDescription
+      showProgress
+      showImage
+      onOpenDetail={openDetail}
+      footerActions={
+        <IssueActionButtons
+          issue={issue}
+          role={user?.role}
+          controller={issueActions}
+        />
+      }
+      belowFooter={
+        <IssueActionForm
+          issue={issue}
+          role={user?.role}
+          controller={issueActions}
+        />
+      }
+    />
+  );
 
   return (
     <div className="space-y-5">
@@ -284,35 +317,37 @@ export default function WorkerOverviewPage() {
           </p>
         ) : (
           <div className="space-y-3">
-            {urgentComplaints.map((issue) => (
-              <IssueCard
-                key={issue.id}
-                issue={issue}
-                viewerRole={user?.role}
-                showTimer
-                showDescription
-                showProgress
-                showImage
-                onOpenDetail={openDetail}
-                footerActions={
-                  <IssueActionButtons
-                    issue={issue}
-                    role={user?.role}
-                    controller={issueActions}
-                  />
-                }
-                belowFooter={
-                  <IssueActionForm
-                    issue={issue}
-                    role={user?.role}
-                    controller={issueActions}
-                  />
-                }
-              />
-            ))}
+            {urgentComplaints.map(renderComplaintCard)}
           </div>
         )}
       </section>
+
+      {!loading && recentAssignedComplaints.length > 0 && (
+        <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-900">
+                Recently Assigned Complaints
+              </h2>
+              <p className="text-xs text-slate-500">
+                Newly assigned open complaints not already listed in urgent
+                items above.
+              </p>
+            </div>
+            <Link
+              to="/worker/complaints"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:underline"
+            >
+              <FontAwesomeIcon icon={faWrench} />
+              <span>View Assigned Complaints</span>
+            </Link>
+          </div>
+
+          <div className="space-y-3">
+            {recentAssignedComplaints.map(renderComplaintCard)}
+          </div>
+        </section>
+      )}
 
       <IssueDetailModal
         issue={detailIssue}
