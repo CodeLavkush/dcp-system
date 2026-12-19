@@ -31,6 +31,7 @@ export const studentApi = {
   listMyIssues: (params = {}) =>
     unwrap(apiClient.get('/issues/my', { params })),
   getIssueById: (issueId) => unwrap(apiClient.get(`/issues/${issueId}`)),
+  deleteIssue: (issueId) => unwrap(apiClient.delete(`/issues/${issueId}`)),
 };
 
 export const workerApi = {
@@ -47,6 +48,7 @@ export const workerApi = {
     unwrap(apiClient.patch(`/worker/issues/${issueId}/status`, payload)),
   resolveIssue: (issueId, payload = {}) =>
     unwrap(apiClient.patch(`/worker/issues/${issueId}/resolve`, payload)),
+  deleteIssue: (issueId) => unwrap(apiClient.delete(`/worker/issues/${issueId}`)),
 };
 
 export const adminApi = {
@@ -59,6 +61,7 @@ export const adminApi = {
     unwrap(apiClient.patch(`/admin/issues/${issueId}/resolve`, payload)),
   rejectIssue: (issueId, payload) =>
     unwrap(apiClient.patch(`/admin/issues/${issueId}/reject`, payload)),
+  deleteIssue: (issueId) => unwrap(apiClient.delete(`/admin/issues/${issueId}`)),
   listWorkers: () => unwrap(apiClient.get('/admin/workers')),
   createWorker: (payload) => unwrap(apiClient.post('/admin/workers', payload)),
   updateWorker: (workerId, payload) =>

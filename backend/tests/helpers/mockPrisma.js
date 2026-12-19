@@ -223,6 +223,9 @@ export function createMockPrisma() {
           worker_id: null,
           desc: null,
           status: 'REVIEW',
+          student_deleted_at: null,
+          worker_deleted_at: null,
+          admin_deleted_at: null,
           ...data,
         };
         store.issues.push(row);

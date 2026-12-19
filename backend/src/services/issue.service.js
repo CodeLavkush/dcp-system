@@ -126,6 +126,89 @@ async function assertIssueNotEscalatedForActor(issue, metadataSvc, actorRole) {
   return currentMeta;
 }
 
+async function softDeleteIssueForActor(
+  { issue, actorRole, actorId, deletedAtField },
+  { db }
+) {
+  if (issue.status !== 'RESOLVED' && issue.status !== 'REJECTED') {
+    throw new ApiError(
+      400,
+      `Only RESOLVED or REJECTED complaints can be deleted; current status is ${issue.status}`
+    );
+  }
+
+  const formatDeletedTimestamp = (value) =>
+    value instanceof Date ? value.toISOString() : value;
+
+  if (issue[deletedAtField]) {
+    return {
+      issueId: issue.id,
+      status: issue.status,
+      hiddenForRole: actorRole,
+      deletedAt: formatDeletedTimestamp(issue[deletedAtField]),
+      alreadyDeleted: true,
+    };
+  }
+
+  const deletedAt = new Date();
+  const ownershipWhere =
+    actorRole === USER_ROLES.STUDENT
+      ? { student_id: actorId }
+      : actorRole === USER_ROLES.WORKER
+        ? { worker_id: actorId }
+        : { room: { admin_id: actorId } };
+
+  return db.$transaction(async (tx) => {
+    const updateResult = await tx.issue.updateMany({
+      where: {
+        id: issue.id,
+        status: { in: ['RESOLVED', 'REJECTED'] },
+        [deletedAtField]: null,
+        ...ownershipWhere,
+      },
+      data: {
+        [deletedAtField]: deletedAt,
+      },
+    });
+
+    if (updateResult.count === 0) {
+      const latest = await tx.issue.findUnique({
+        where: { id: issue.id },
+        select: {
+          id: true,
+          status: true,
+          [deletedAtField]: true,
+        },
+      });
+
+      if (!latest) {
+        throw new ApiError(404, 'Complaint not found');
+      }
+      if (latest[deletedAtField]) {
+        return {
+          issueId: latest.id,
+          status: latest.status,
+          hiddenForRole: actorRole,
+          deletedAt: formatDeletedTimestamp(latest[deletedAtField]),
+          alreadyDeleted: true,
+        };
+      }
+      throw new ApiError(
+        409,
+        'Complaint status or ownership changed concurrently'
+      );
+    }
+
+    return {
+      issueId: issue.id,
+      status: issue.status,
+      hiddenForRole: actorRole,
+      deletedAt: deletedAt.toISOString(),
+      alreadyDeleted: false,
+    };
+  });
+}
+
 async function resolveIssueInternal(
   { issue, actorRole, actorId, resolutionNote },
   { db, metadata, queues }
@@ -455,7 +538,7 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
 export async function getStudentDashboard(studentId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
 
-  const baseWhere = { student_id: studentId };
+  const baseWhere = { student_id: studentId, student_deleted_at: null };
 
   const [
     totalSubmitted,
@@ -555,6 +638,7 @@ export async function listStudentIssues(studentId, query = {}, deps = {}) {
 
   const where = {
     student_id: studentId,
+    student_deleted_at: null,
     ...(query.status ? { status: query.status } : {}),
   };
 
@@ -595,6 +679,9 @@ export async function getStudentIssueById(studentId, issueId, deps = {}) {
   if (issue.student_id !== studentId) {
     throw new ApiError(403, 'You can only access your own complaints');
   }
+  if (issue.student_deleted_at) {
+    throw new ApiError(404, 'Complaint not found');
+  }
 
   const [meta, history] = await Promise.all([
     metadata.getIssueMetadata(issueId),
@@ -620,6 +707,7 @@ export async function getStudentIssueHistory(studentId, issueId, deps = {}) {
       worker_id: true,
       room_id: true,
       status: true,
+      student_deleted_at: true,
     },
   });
 
@@ -629,6 +717,9 @@ export async function getStudentIssueHistory(studentId, issueId, deps = {}) {
   if (issue.student_id !== studentId) {
     throw new ApiError(403, 'You can only view history for your own complaints');
   }
+  if (issue.student_deleted_at) {
+    throw new ApiError(404, 'Complaint not found');
+  }
 
   const history = await metadata.getIssueHistory(issueId);
   const rawHistory = history.length > 0 ? history : buildFallbackHistory(issue);
@@ -637,6 +728,31 @@ export async function getStudentIssueHistory(studentId, issueId, deps = {}) {
     status: issue.status,
     history: formatHistoryForRole(rawHistory, USER_ROLES.STUDENT),
   };
+}
+
+export async function deleteStudentIssue(studentId, issueId, deps = {}) {
+  const { db } = getIssueDependencies(deps);
+
+  const issue = await db.issue.findUnique({
+    where: { id: issueId },
+  });
+
+  if (!issue) {
+    throw new ApiError(404, 'Complaint not found');
+  }
+  if (issue.student_id !== studentId) {
+    throw new ApiError(403, 'You can only delete your own complaints');
+  }
+
+  return softDeleteIssueForActor(
+    {
+      issue,
+      actorRole: USER_ROLES.STUDENT,
+      actorId: studentId,
+      deletedAtField: 'student_deleted_at',
+    },
+    { db }
+  );
 }
 
 function buildFallbackHistory(issue) {
@@ -679,7 +795,7 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     throw new ApiError(401, 'Worker account not found');
   }
 
-  const baseWhere = { worker_id: workerId };
+  const baseWhere = { worker_id: workerId, worker_deleted_at: null };
 
   const [
     totalAssigned,
@@ -812,6 +928,7 @@ export async function listWorkerIssues(workerId, query = {}, deps = {}) {
 
   const where = {
     worker_id: workerId,
+    worker_deleted_at: null,
     ...(query.status ? { status: query.status } : {}),
   };
 
@@ -834,7 +951,12 @@ export async function listWorkerIssues(workerId, query = {}, deps = {}) {
   };
 }
 
-async function getWorkerOwnedIssue(db, workerId, issueId) {
+async function getWorkerOwnedIssue(
+  db,
+  workerId,
+  issueId,
+  { includeDeleted = false } = {}
+) {
   const issue = await db.issue.findUnique({
     where: { id: issueId },
     include: {
@@ -849,6 +971,9 @@ async function getWorkerOwnedIssue(db, workerId, issueId) {
   }
   if (issue.worker_id !== workerId) {
     throw new ApiError(403, 'This complaint is not assigned to you');
+  }
+  if (!includeDeleted && issue.worker_deleted_at) {
+    throw new ApiError(404, 'Complaint not found');
   }
   return issue;
 }
@@ -1051,6 +1176,23 @@ export async function resolveWorkerIssue(workerId, issueId, payload = {}, deps =
   );
 }
 
+export async function deleteWorkerIssue(workerId, issueId, deps = {}) {
+  const { db } = getIssueDependencies(deps);
+  const issue = await getWorkerOwnedIssue(db, workerId, issueId, {
+    includeDeleted: true,
+  });
+
+  return softDeleteIssueForActor(
+    {
+      issue,
+      actorRole: USER_ROLES.WORKER,
+      actorId: workerId,
+      deletedAtField: 'worker_deleted_at',
+    },
+    { db }
+  );
+}
+
 // ============================================================================
 // ADMIN COMPLAINT & DASHBOARD OPERATIONS
 // ============================================================================
@@ -1058,7 +1200,7 @@ export async function resolveWorkerIssue(workerId, issueId, payload = {}, deps =
 export async function getAdminDashboard(adminId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
 
-  const issueScope = { room: { admin_id: adminId } };
+  const issueScope = { room: { admin_id: adminId }, admin_deleted_at: null };
 
   const [
     totalIssues,
@@ -1118,6 +1260,7 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
 
   const where = {
     room: { admin_id: adminId },
+    admin_deleted_at: null,
     ...(query.status ? { status: query.status } : {}),
     ...(query.unassignedOnly ? { worker_id: null } : {}),
     ...(query.roomId ? { room_id: query.roomId } : {}),
@@ -1163,7 +1306,12 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
   };
 }
 
-async function getAdminOwnedIssue(db, adminId, issueId) {
+async function getAdminOwnedIssue(
+  db,
+  adminId,
+  issueId,
+  { includeDeleted = false } = {}
+) {
   const issue = await db.issue.findUnique({
     where: { id: issueId },
     include: {
@@ -1178,6 +1326,9 @@ async function getAdminOwnedIssue(db, adminId, issueId) {
   }
   if (issue.room?.admin_id !== adminId) {
     throw new ApiError(403, 'You are not authorized to access this complaint');
+  }
+  if (!includeDeleted && issue.admin_deleted_at) {
+    throw new ApiError(404, 'Complaint not found');
   }
   return issue;
 }
@@ -1222,8 +1373,6 @@ export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
       `Cannot reject complaint because current status is ${issue.status}`
     );
   }
-
-  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.ADMIN);
 
   const updated = await db.$transaction(async (tx) => {
     const result = await tx.issue.updateMany({
@@ -1275,4 +1424,21 @@ export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
   });
 
   return formatIssue(updated, nextMeta, { viewerRole: USER_ROLES.ADMIN });
+}
+
+export async function deleteAdminIssue(adminId, issueId, deps = {}) {
+  const { db } = getIssueDependencies(deps);
+  const issue = await getAdminOwnedIssue(db, adminId, issueId, {
+    includeDeleted: true,
+  });
+
+  return softDeleteIssueForActor(
+    {
+      issue,
+      actorRole: USER_ROLES.ADMIN,
+      actorId: adminId,
+      deletedAtField: 'admin_deleted_at',
+    },
+    { db }
+  );
 }

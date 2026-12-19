@@ -7,12 +7,17 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { studentApi } from '../api/endpoints.js';
+import {
+  IssueActionButtons,
+  IssueDeleteConfirmModal,
+} from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import StatCardsGrid from '../components/StatCardsGrid.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { useToast } from '../store/ToastContext.jsx';
+import { useIssueActions } from '../utils/useIssueActions.js';
 
 export default function StudentDashboard() {
   const { user } = useAuth();
@@ -60,6 +65,17 @@ export default function StudentDashboard() {
       active = false;
     };
   }, [toast]);
+
+  const issueActions = useIssueActions({
+    role: 'STUDENT',
+    onDelete: async (deletedIssueId) => {
+      setRecentComplaints((prev) =>
+        prev.filter((item) => item.id !== deletedIssueId)
+      );
+      setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
+      await loadOverview();
+    },
+  });
 
   const openIssueDetail = async (issueId) => {
     setDetailLoading(true);
@@ -178,8 +194,15 @@ export default function StudentDashboard() {
                 showDescription
                 showProgress
                 showId
-                detailLabel="View Details & History"
+                detailLabel="View Details"
                 onOpenDetail={openIssueDetail}
+                footerActions={
+                  <IssueActionButtons
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
               />
             ))}
           </div>
@@ -195,6 +218,8 @@ export default function StudentDashboard() {
           setDetailLoading(false);
         }}
       />
+
+      <IssueDeleteConfirmModal controller={issueActions} />
     </div>
   );
 }

@@ -12,6 +12,7 @@ import { workerApi } from '../api/endpoints.js';
 import {
   IssueActionButtons,
   IssueActionForm,
+  IssueDeleteConfirmModal,
 } from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
@@ -81,6 +82,13 @@ export default function WorkerOverviewPage() {
   const issueActions = useIssueActions({
     role: 'WORKER',
     onSuccess: loadOverview,
+    onDelete: async (deletedIssueId) => {
+      setUrgentComplaints((prev) =>
+        prev.filter((item) => item.id !== deletedIssueId)
+      );
+      setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
+      await loadOverview();
+    },
   });
 
   const openDetail = async (issueId) => {
@@ -315,6 +323,8 @@ export default function WorkerOverviewPage() {
           setDetailLoading(false);
         }}
       />
+
+      <IssueDeleteConfirmModal controller={issueActions} />
     </div>
   );
 }

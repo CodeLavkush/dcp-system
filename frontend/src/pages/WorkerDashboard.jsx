@@ -5,6 +5,7 @@ import { workerApi } from '../api/endpoints.js';
 import {
   IssueActionButtons,
   IssueActionForm,
+  IssueDeleteConfirmModal,
 } from '../components/ComplaintActions.jsx';
 import IssueCard from '../components/IssueCard.jsx';
 import IssueDetailModal from '../components/IssueDetailModal.jsx';
@@ -77,6 +78,17 @@ export default function WorkerDashboard() {
   const issueActions = useIssueActions({
     role: 'WORKER',
     onSuccess: fetchAssignedIssues,
+    onDelete: async (deletedIssueId) => {
+      const shouldStepBack = page > 1 && issues.length <= 1;
+      setIssues((prev) => prev.filter((item) => item.id !== deletedIssueId));
+      setDetailIssue((prev) => (prev?.id === deletedIssueId ? null : prev));
+      if (shouldStepBack) {
+        setLoading(true);
+        setPage((prev) => Math.max(1, prev - 1));
+        return;
+      }
+      await fetchAssignedIssues();
+    },
   });
 
   const openDetail = async (issueId) => {
@@ -194,6 +206,8 @@ export default function WorkerDashboard() {
           setDetailLoading(false);
         }}
       />
+
+      <IssueDeleteConfirmModal controller={issueActions} />
     </div>
   );
 }

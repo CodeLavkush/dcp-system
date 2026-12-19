@@ -73,3 +73,17 @@ export async function resolveIssue(req, res) {
   );
   return sendSuccess(res, 200, result, 'Complaint marked as resolved');
 }
+
+export async function deleteIssue(req, res) {
+  const issueService = getIssueService(req);
+  const result = await issueService.deleteWorkerIssue(
+    req.user.id,
+    req.validated.params.issueId
+  );
+  return sendSuccess(
+    res,
+    200,
+    result,
+    'Complaint removed from your dashboard successfully'
+  );
+}

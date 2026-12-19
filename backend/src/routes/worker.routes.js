@@ -54,4 +54,10 @@ router.patch(
   workerController.resolveIssue
 );
 
+router.delete(
+  '/issues/:issueId',
+  validate({ params: issueIdParamSchema }),
+  workerController.deleteIssue
+);
+
 export default router;

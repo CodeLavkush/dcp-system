@@ -51,6 +51,12 @@ router.patch(
   adminController.rejectIssue
 );
 
+router.delete(
+  '/issues/:issueId',
+  validate({ params: issueIdParamSchema }),
+  adminController.deleteIssue
+);
+
 // Workers Management
 router.get('/workers', adminController.listWorkers);
 

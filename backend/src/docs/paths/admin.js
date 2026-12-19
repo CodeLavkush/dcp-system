@@ -48,6 +48,18 @@ export const adminPaths = {
         404: { description: 'Complaint not found' },
       },
     },
+    delete: {
+      tags: ['Admin - Complaints & Dashboard'],
+      summary: 'Soft delete a RESOLVED or REJECTED complaint from the admin view',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      parameters: [pathUuid('issueId', 'Complaint UUID')],
+      responses: {
+        200: { description: 'Complaint removed from admin view' },
+        400: { description: 'Only RESOLVED or REJECTED complaints can be removed' },
+        403: { description: 'Complaint belongs to another Admin' },
+        404: { description: 'Complaint not found' },
+      },
+    },
   },
   '/api/v1/admin/issues/{issueId}/resolve': {
     patch: {

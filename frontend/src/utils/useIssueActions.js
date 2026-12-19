@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { adminApi, workerApi } from '../api/endpoints.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { adminApi, studentApi, workerApi } from '../api/endpoints.js';
 import { useToast } from '../store/ToastContext.jsx';
 import { WORKER_PROGRESS_STATES } from './constants.js';
 
@@ -95,11 +95,14 @@ export function useIssueEscalationExpired(issue, role = 'WORKER') {
 export function useIssueActions({
   role,
   onSuccess,
+  onDelete,
   onError,
   onClearBanner,
 }) {
   const { toast } = useToast();
   const [busyIssueId, setBusyIssueId] = useState('');
+  const [pendingDeleteIssue, setPendingDeleteIssue] = useState(null);
+  const deletingRef = useRef(false);
   const [activeForm, setActiveForm] = useState({ issueId: '', mode: '' });
   const [progressState, setProgressState] = useState('IN_PROGRESS');
   const [progressNote, setProgressNote] = useState('');
@@ -153,6 +156,99 @@ export function useIssueActions({
     },
     [closeForm, onClearBanner, onError, onSuccess, toast]
   );
+
+  const handleDelete = useCallback(
+    (issue) => {
+      if (!issue?.id || deletingRef.current || busyIssueId === issue.id) {
+        return;
+      }
+      if (issue.status !== 'RESOLVED' && issue.status !== 'REJECTED') {
+        return;
+      }
+      if (role !== 'ADMIN' && role !== 'WORKER' && role !== 'STUDENT') {
+        return;
+      }
+
+      onClearBanner?.();
+      setPendingDeleteIssue(issue);
+    },
+    [busyIssueId, onClearBanner, role]
+  );
+
+  const cancelDelete = useCallback(() => {
+    if (deletingRef.current) {
+      return;
+    }
+    setPendingDeleteIssue(null);
+  }, []);
+
+  const confirmDelete = useCallback(async () => {
+    const targetIssue = pendingDeleteIssue;
+    if (
+      !targetIssue?.id ||
+      deletingRef.current ||
+      busyIssueId === targetIssue.id
+    ) {
+      return;
+    }
+    if (
+      targetIssue.status !== 'RESOLVED' &&
+      targetIssue.status !== 'REJECTED'
+    ) {
+      setPendingDeleteIssue(null);
+      return;
+    }
+
+    const deleteByRole =
+      role === 'ADMIN'
+        ? adminApi.deleteIssue
+        : role === 'WORKER'
+          ? workerApi.deleteIssue
+          : role === 'STUDENT'
+            ? studentApi.deleteIssue
+            : null;
+
+    if (!deleteByRole) {
+      setPendingDeleteIssue(null);
+      return;
+    }
+
+    deletingRef.current = true;
+    setBusyIssueId(targetIssue.id);
+    onClearBanner?.();
+    try {
+      await deleteByRole(targetIssue.id);
+      if (activeForm?.issueId === targetIssue.id) {
+        closeForm();
+      }
+      setPendingDeleteIssue(null);
+      toast.success('Complaint removed successfully.');
+      if (onDelete) {
+        await onDelete(targetIssue.id);
+      } else {
+        await onSuccess?.('Complaint removed successfully.');
+      }
+    } catch (err) {
+      const errorMessage = toast.apiError(err, 'Failed to remove complaint');
+      if (errorMessage) {
+        onError?.(errorMessage);
+      }
+    } finally {
+      deletingRef.current = false;
+      setBusyIssueId('');
+    }
+  }, [
+    activeForm,
+    busyIssueId,
+    closeForm,
+    onClearBanner,
+    onDelete,
+    onError,
+    onSuccess,
+    pendingDeleteIssue,
+    role,
+    toast,
+  ]);
 
   const handleAccept = useCallback(
     (issue) => {
@@ -254,5 +350,9 @@ export function useIssueActions({
     handleResolve,
     handleProgressSubmit,
     handleRejectSubmit,
+    handleDelete,
+    pendingDeleteIssue,
+    cancelDelete,
+    confirmDelete,
   };
 }
