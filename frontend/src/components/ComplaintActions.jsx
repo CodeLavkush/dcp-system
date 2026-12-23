@@ -30,7 +30,7 @@ export function IssueActionButtons({ issue, role, controller }) {
         type="button"
         disabled={isBusy}
         onClick={() => controller.handleDelete(issue)}
-        className="inline-flex items-center gap-1.5 rounded-full border border-[#F4721E]/55 bg-[#F4721E]/14 px-3.5 py-1.5 text-xs font-bold text-[#FFD6B9] transition hover:bg-[#F4721E]/28 disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#F4721E]/55 bg-[#F4721E]/14 px-3.5 py-2 text-xs font-bold text-[#FFD6B9] transition hover:bg-[#F4721E]/28 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0 sm:py-1.5"
       >
         <FontAwesomeIcon icon={faTrash} />
         {isBusy ? 'Removing...' : 'Delete'}
@@ -56,7 +56,7 @@ export function IssueActionButtons({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={() => controller.handleAccept(issue)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#E9D9CA] px-3.5 py-1.5 text-xs font-bold text-[#1F2A3C] transition hover:brightness-105 disabled:opacity-60"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#E9D9CA] px-3.5 py-2 text-xs font-bold text-[#1F2A3C] transition hover:brightness-105 disabled:opacity-60 sm:min-h-0 sm:py-1.5"
           >
             <FontAwesomeIcon icon={faCheck} />
             <span>Accept</span>
@@ -67,7 +67,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.toggleForm(issue, 'progress')}
-          className="inline-flex items-center gap-1.5 rounded-full border border-[#E9D9CA]/28 bg-[#4D6080]/55 px-3.5 py-1.5 text-xs font-semibold text-[#F6EDE4] transition hover:bg-[#586D91] disabled:opacity-60"
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#E9D9CA]/28 bg-[#4D6080]/55 px-3.5 py-2 text-xs font-semibold text-[#F6EDE4] transition hover:bg-[#586D91] disabled:opacity-60 sm:min-h-0 sm:py-1.5"
         >
           <FontAwesomeIcon icon={faPenToSquare} />
           <span>Update Progress</span>
@@ -77,7 +77,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.handleResolve(issue)}
-          className="dcp-btn-flame inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold disabled:opacity-60"
+          className="dcp-btn-flame inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold disabled:opacity-60 sm:min-h-0 sm:py-1.5"
         >
           <FontAwesomeIcon icon={faCircleCheck} />
           <span>Resolve</span>
@@ -87,7 +87,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.toggleForm(issue, 'workerReject')}
-          className="inline-flex items-center gap-1.5 rounded-full border border-[#F4721E]/55 px-3.5 py-1.5 text-xs font-bold text-[#FFBE94] transition hover:bg-[#F4721E]/18 disabled:opacity-60"
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#F4721E]/55 px-3.5 py-2 text-xs font-bold text-[#FFBE94] transition hover:bg-[#F4721E]/18 disabled:opacity-60 sm:min-h-0 sm:py-1.5"
         >
           <FontAwesomeIcon icon={faXmark} />
           <span>Reject</span>
@@ -104,7 +104,7 @@ export function IssueActionButtons({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={() => controller.handleResolve(issue)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#E9D9CA] px-3.5 py-1.5 text-xs font-bold text-[#1F2A3C] transition hover:brightness-105 disabled:opacity-60"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#E9D9CA] px-3.5 py-2 text-xs font-bold text-[#1F2A3C] transition hover:brightness-105 disabled:opacity-60 sm:min-h-0 sm:py-1.5"
           >
             <FontAwesomeIcon icon={faCircleCheck} />
             <span>Resolve</span>
@@ -115,7 +115,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.toggleForm(issue, 'adminReject')}
-          className="inline-flex items-center gap-1.5 rounded-full border border-[#F4721E]/55 px-3.5 py-1.5 text-xs font-bold text-[#FFBE94] transition hover:bg-[#F4721E]/18 disabled:opacity-60"
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#F4721E]/55 px-3.5 py-2 text-xs font-bold text-[#FFBE94] transition hover:bg-[#F4721E]/18 disabled:opacity-60 sm:min-h-0 sm:py-1.5"
         >
           <FontAwesomeIcon icon={faXmark} />
           <span>Close / Reject</span>
@@ -200,7 +200,7 @@ export function IssueActionForm({ issue, role, controller }) {
           <button
             type="submit"
             disabled={isBusy}
-            className="dcp-btn-flame rounded-full px-4 py-1.5 text-xs font-bold disabled:opacity-60"
+            className="dcp-btn-flame min-h-[36px] rounded-full px-4 py-2 text-xs font-bold disabled:opacity-60 sm:min-h-0 sm:py-1.5"
           >
             {isBusy ? 'Saving...' : 'Save'}
           </button>
@@ -208,7 +208,7 @@ export function IssueActionForm({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={controller.closeForm}
-            className="rounded-full border border-[#E9D9CA]/25 px-3.5 py-1.5 text-xs font-semibold text-[#E9D9CA]/80 hover:text-white disabled:opacity-60"
+            className="min-h-[36px] rounded-full border border-[#E9D9CA]/25 px-3.5 py-2 text-xs font-semibold text-[#E9D9CA]/80 hover:text-white disabled:opacity-60 sm:min-h-0 sm:py-1.5"
           >
             Cancel
           </button>
@@ -259,7 +259,7 @@ export function IssueActionForm({ issue, role, controller }) {
           <button
             type="submit"
             disabled={isBusy}
-            className="dcp-btn-flame rounded-full px-4 py-1.5 text-xs font-bold disabled:opacity-60"
+            className="dcp-btn-flame min-h-[36px] rounded-full px-4 py-2 text-xs font-bold disabled:opacity-60 sm:min-h-0 sm:py-1.5"
           >
             {isBusy
               ? 'Submitting...'
@@ -271,7 +271,7 @@ export function IssueActionForm({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={controller.closeForm}
-            className="rounded-full border border-[#E9D9CA]/25 px-3.5 py-1.5 text-xs font-semibold text-[#E9D9CA]/80 hover:text-white disabled:opacity-60"
+            className="min-h-[36px] rounded-full border border-[#E9D9CA]/25 px-3.5 py-2 text-xs font-semibold text-[#E9D9CA]/80 hover:text-white disabled:opacity-60 sm:min-h-0 sm:py-1.5"
           >
             Cancel
           </button>
