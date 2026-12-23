@@ -46,7 +46,7 @@ function IssueTimerInner({
 
   if (!isOpen) {
     return (
-      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-3 py-1 text-xs font-semibold text-[#E9D9CA]">
+      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-3 py-1.5 text-xs font-semibold text-[#E9D9CA] sm:rounded-full sm:py-1">
         <FontAwesomeIcon icon={faCircleCheck} />
         <span>
           Timer stopped ({status === 'RESOLVED' ? 'Resolved' : 'Rejected'})
@@ -69,7 +69,7 @@ function IssueTimerInner({
 
     if (isTopEscalated) {
       return (
-        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/40 bg-[#F4721E] px-3 py-1 text-xs font-extrabold text-[#1B2433] shadow-sm">
+        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[#E9D9CA]/40 bg-[#F4721E] px-3 py-1.5 text-xs font-extrabold text-[#1B2433] shadow-sm sm:rounded-full sm:py-1">
           <FontAwesomeIcon icon={faTriangleExclamation} />
           <span>Escalated to Top-Level Authority</span>
           <span className="font-semibold opacity-80">
@@ -94,7 +94,7 @@ function IssueTimerInner({
 
       return (
         <div
-          className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold ${
+          className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-2xl border px-3 py-1.5 text-xs font-bold sm:rounded-full sm:py-1 ${
             isUrgent
               ? 'border-[#F4721E] bg-[#F4721E] text-[#1B2433]'
               : 'border-[#F4721E]/60 bg-[#F4721E]/22 text-[#FFD6B9]'
@@ -116,7 +116,7 @@ function IssueTimerInner({
 
     if (routedTo === 'ADMIN') {
       return (
-        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-[#F4721E]/45 bg-[#F4721E]/18 px-3 py-1 text-xs font-bold text-[#FFD6B9]">
+        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-2xl border border-[#F4721E]/45 bg-[#F4721E]/18 px-3 py-1.5 text-xs font-bold text-[#FFD6B9] sm:rounded-full sm:py-1">
           <FontAwesomeIcon icon={faClock} />
           <span className="tabular-nums">
             Admin Escalation Timer: {formatCountdown(remainingMiddleSec)}
@@ -127,7 +127,7 @@ function IssueTimerInner({
     }
 
     return (
-      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-3 py-1 text-xs font-semibold text-[#E9D9CA]">
+      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-3 py-1.5 text-xs font-semibold text-[#E9D9CA] sm:rounded-full sm:py-1">
         <FontAwesomeIcon icon={faClock} />
         <span className="tabular-nums">
           Worker Window: {formatCountdown(remainingMiddleSec)} left
@@ -144,7 +144,7 @@ function IssueTimerInner({
 
   if (isEscalated) {
     return (
-      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/35 bg-[#F4721E] px-3 py-1 text-xs font-extrabold text-[#1B2433]">
+      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[#E9D9CA]/35 bg-[#F4721E] px-3 py-1.5 text-xs font-extrabold text-[#1B2433] sm:rounded-full sm:py-1">
         <FontAwesomeIcon icon={faTriangleExclamation} />
         <span>Escalated</span>
         <span className="font-semibold opacity-80">
@@ -162,7 +162,7 @@ function IssueTimerInner({
 
   return (
     <div
-      className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold ${
+      className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-2xl border px-3 py-1.5 text-xs font-bold sm:rounded-full sm:py-1 ${
         isUrgent
           ? 'border-[#F4721E]/70 bg-[#F4721E]/24 text-[#FFD6B9]'
           : 'border-[#E9D9CA]/35 bg-[#E9D9CA]/16 text-[#F6EDE4]'
