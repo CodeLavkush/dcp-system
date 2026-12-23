@@ -1,6 +1,7 @@
 import { faFilter, faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import gsap from 'gsap';
 import { adminApi } from '../api/endpoints.js';
 import {
   IssueActionButtons,
@@ -13,6 +14,7 @@ import PageHeader from '../components/PageHeader.jsx';
 import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { useToast } from '../store/ToastContext.jsx';
+import { animateEntrance } from '../utils/animations.js';
 import { ISSUE_STATUSES } from '../utils/constants.js';
 import { useIssueActions } from '../utils/useIssueActions.js';
 
@@ -33,6 +35,8 @@ export default function AdminComplaintsPage() {
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  const listRef = useRef(null);
+
   const loadIssues = useCallback(async () => {
     setLoadingIssues(true);
     try {
@@ -51,6 +55,14 @@ export default function AdminComplaintsPage() {
       setLoadingIssues(false);
     }
   }, [issueStatus, unassignedOnly, escalatedOnly, page, toast]);
+
+  useEffect(() => {
+    if (loadingIssues) return undefined;
+    const ctx = gsap.context(() => {
+      animateEntrance(listRef.current, '.gsap-card', { y: 14, stagger: 0.045 });
+    }, listRef);
+    return () => ctx.revert();
+  }, [loadingIssues, issues.length, page, issueStatus, unassignedOnly, escalatedOnly]);
 
   useEffect(() => {
     let active = true;
@@ -131,7 +143,7 @@ export default function AdminComplaintsPage() {
             type="button"
             onClick={loadIssues}
             disabled={loadingIssues}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            className="dcp-btn-slate inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold disabled:opacity-60"
           >
             <FontAwesomeIcon icon={faRotateRight} />
             <span>Refresh</span>
@@ -139,32 +151,34 @@ export default function AdminComplaintsPage() {
         }
       />
 
-      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+      <section className="dcp-card-slate rounded-[32px] p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="inline-flex items-center gap-2 text-base font-semibold text-slate-900">
-            <FontAwesomeIcon icon={faFilter} className="text-slate-500" />
+          <h2 className="inline-flex items-center gap-2 text-base font-extrabold text-[#F6EDE4]">
+            <FontAwesomeIcon icon={faFilter} className="text-[#F4721E]" />
             <span>Filters &amp; Records</span>
           </h2>
 
           <div className="flex max-w-full flex-wrap items-center gap-2 text-xs">
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 text-slate-700">
+            <label className="dcp-surface-recessed inline-flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 font-semibold text-[#E9D9CA]">
               <input
                 type="checkbox"
                 checked={unassignedOnly}
                 onChange={(e) =>
                   handleFilterChange(setUnassignedOnly)(e.target.checked)
                 }
+                className="accent-[#F4721E]"
               />
               Routed to Admin
             </label>
 
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 text-slate-700">
+            <label className="dcp-surface-recessed inline-flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 font-semibold text-[#E9D9CA]">
               <input
                 type="checkbox"
                 checked={escalatedOnly}
                 onChange={(e) =>
                   handleFilterChange(setEscalatedOnly)(e.target.checked)
                 }
+                className="accent-[#F4721E]"
               />
               Escalated Only
             </label>
@@ -175,7 +189,7 @@ export default function AdminComplaintsPage() {
               onChange={(e) =>
                 handleFilterChange(setIssueStatus)(e.target.value)
               }
-              className="max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+              className="dcp-input !w-auto !rounded-full !py-1.5 !text-xs font-semibold"
             >
               <option value="">All Statuses</option>
               {ISSUE_STATUSES.map((s) => (
@@ -187,13 +201,13 @@ export default function AdminComplaintsPage() {
           </div>
         </div>
 
-        <div className="mt-4 space-y-3">
+        <div ref={listRef} className="mt-4 space-y-3">
           {loadingIssues ? (
-            <p className="py-6 text-center text-sm text-slate-500">
+            <p className="py-8 text-center text-sm text-[#E9D9CA]/65">
               Loading complaints...
             </p>
           ) : issues.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">
+            <p className="dcp-surface-recessed rounded-2xl py-8 text-center text-sm text-[#E9D9CA]/65">
               No matching complaints.
             </p>
           ) : (

@@ -1,7 +1,303 @@
 @import "tailwindcss";
 
+@theme {
+  --color-sand: #E9D9CA;
+  --color-sand-light: #F6EDE4;
+  --color-sand-deep: #DCC7B4;
+  --color-slate-dcp: #4D6080;
+  --color-slate-deep: #3F506C;
+  --color-slate-darker: #334159;
+  --color-slate-soft: #596E92;
+  --color-slate-line: rgba(233, 217, 202, 0.14);
+  --color-flame: #F4721E;
+  --color-flame-hover: #E16313;
+  --color-ink: #1F2A3C;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+  --sand: #E9D9CA;
+  --sand-light: #F6EDE4;
+  --sand-deep: #D9C4B0;
+  --slate-dcp: #4D6080;
+  --slate-deep: #3F506C;
+  --slate-darker: #334159;
+  --slate-soft: #5A7094;
+  --flame: #F4721E;
+  --flame-dark: #D95B0E;
+  --ink: #1F2A3C;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  min-height: 100%;
+  margin: 0;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--slate-dcp);
+  color: var(--sand-light);
+  overflow-x: clip;
+}
+
+/* Warm sand studio backdrop on tablet/desktop matching reference image framing */
+@media (min-width: 768px) {
+  body {
+    background:
+      radial-gradient(circle at 12% 10%, #F4E9DE 0%, rgba(244, 233, 222, 0) 48%),
+      radial-gradient(circle at 88% 85%, #DCC8B5 0%, rgba(220, 200, 181, 0) 52%),
+      linear-gradient(135deg, #EFE3D7 0%, #E9D9CA 50%, #DECAB7 100%);
+  }
+}
+
+/* Floating tactile slate-blue app shell */
+.dcp-shell {
+  background: linear-gradient(165deg, #52678A 0%, #4D6080 52%, #445673 100%);
+  min-height: 100vh;
+}
+
+@media (min-width: 768px) {
+  .dcp-shell {
+    min-height: calc(100vh - 2.5rem);
+    border-radius: 38px;
+    box-shadow:
+      0 34px 70px -22px rgba(31, 42, 60, 0.42),
+      0 14px 28px -12px rgba(31, 42, 60, 0.25),
+      inset 0 1px 0 rgba(233, 217, 202, 0.24);
+  }
+}
+
+/* Neo-soft elevated & recessed tactile surfaces */
+.dcp-card-sand {
+  background: linear-gradient(145deg, #F0E3D6 0%, #E9D9CA 58%, #E1CEBC 100%);
+  color: var(--ink);
+  box-shadow:
+    0 20px 38px -18px rgba(24, 34, 51, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.dcp-card-slate {
+  background: linear-gradient(160deg, #435572 0%, #3E4F6A 100%);
+  border: 1px solid rgba(233, 217, 202, 0.1);
+  box-shadow:
+    0 14px 28px -16px rgba(22, 31, 46, 0.55),
+    inset 0 1px 0 rgba(233, 217, 202, 0.1);
+}
+
+.dcp-surface-recessed {
+  background: #36455E;
+  border: 1px solid rgba(233, 217, 202, 0.08);
+  box-shadow: inset 0 2px 6px rgba(20, 28, 42, 0.34);
+}
+
+.dcp-floating-pill {
+  background: linear-gradient(180deg, #FAF4EE 0%, #EFE3D7 100%);
+  box-shadow:
+    0 18px 34px -10px rgba(22, 31, 46, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dcp-btn-slate {
+  background: linear-gradient(180deg, #566B8F 0%, #465876 100%);
+  color: #F6EDE4;
+  box-shadow:
+    0 10px 18px -8px rgba(20, 28, 42, 0.65),
+    inset 0 1px 0 rgba(233, 217, 202, 0.25);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.dcp-btn-slate:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(180deg, #60779D 0%, #4D6080 100%);
+}
+
+.dcp-btn-slate:active:not(:disabled) {
+  transform: translateY(0px) scale(0.98);
+}
+
+.dcp-btn-flame {
+  background: linear-gradient(145deg, #F98539 0%, #F4721E 60%, #E46110 100%);
+  color: #1B2433;
+  box-shadow:
+    0 12px 24px -10px rgba(244, 114, 30, 0.6),
+    inset 0 1px 0 rgba(255, 232, 214, 0.65);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
+}
+
+.dcp-btn-flame:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+  box-shadow:
+    0 16px 28px -10px rgba(244, 114, 30, 0.72),
+    inset 0 1px 0 rgba(255, 232, 214, 0.75);
+}
+
+.dcp-btn-flame:active:not(:disabled) {
+  transform: translateY(0px) scale(0.98);
+}
+
+.dcp-btn-icon {
+  background: linear-gradient(145deg, #54698B 0%, #40516D 100%);
+  color: var(--sand);
+  box-shadow:
+    0 8px 16px -8px rgba(18, 26, 39, 0.65),
+    inset 0 1px 0 rgba(233, 217, 202, 0.22);
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.dcp-btn-icon:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(145deg, #5F769B 0%, #495B7A 100%);
+}
+
+/* Tactile form inputs on dark slate surface */
+.dcp-input {
+  width: 100%;
+  border-radius: 16px;
+  border: 1px solid rgba(233, 217, 202, 0.16);
+  background-color: #34435C;
+  color: #F6EDE4;
+  padding: 0.68rem 0.95rem;
+  font-size: 0.875rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.dcp-input::placeholder {
+  color: rgba(233, 217, 202, 0.45);
+}
+
+.dcp-input:focus {
+  outline: none;
+  border-color: var(--flame);
+  background-color: #2E3C52;
+  box-shadow: 0 0 0 3px rgba(244, 114, 30, 0.24);
+}
+
+.dcp-input option {
+  background-color: #334159;
+  color: #F6EDE4;
+}
+
+/* Tactile form inputs when placed on warm sand card */
+.dcp-input-on-sand {
+  width: 100%;
+  border-radius: 16px;
+  border: 1px solid rgba(77, 96, 128, 0.24);
+  background-color: rgba(255, 251, 247, 0.72);
+  color: var(--ink);
+  padding: 0.68rem 0.95rem;
+  font-size: 0.875rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.dcp-input-on-sand::placeholder {
+  color: rgba(77, 96, 128, 0.58);
+}
+
+.dcp-input-on-sand:focus {
+  outline: none;
+  border-color: var(--flame);
+  background-color: #FFFBF7;
+  box-shadow: 0 0 0 3px rgba(244, 114, 30, 0.2);
+}
+
+.dcp-input-on-sand option {
+  background-color: #F6EDE4;
+  color: var(--ink);
+}
+
+/* Notched ticket / receipt divider inspired by the reference image */
+.dcp-ticket-divider {
+  position: relative;
+  border-top: 2px dashed rgba(77, 96, 128, 0.35);
+}
+
+.dcp-ticket-notch-left,
+.dcp-ticket-notch-right {
+  position: absolute;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  transform: translateY(-50%);
+  background-color: var(--notch-bg, #4D6080);
+  box-shadow: inset 0 1px 4px rgba(18, 25, 38, 0.28);
+}
+
+.dcp-ticket-notch-left {
+  left: -36px;
+}
+
+.dcp-ticket-notch-right {
+  right: -36px;
+}
+
+@media (max-width: 639px) {
+  .dcp-ticket-notch-left,
+  .dcp-ticket-notch-right {
+    width: 22px;
+    height: 22px;
+  }
+
+  .dcp-ticket-notch-left {
+    left: -31px;
+  }
+
+  .dcp-ticket-notch-right {
+    right: -31px;
+  }
+}
+
+/* Soft dotted progress track (inspired by right phone's slider rows) */
+.dcp-dot-track {
+  position: relative;
+  height: 22px;
+  border-radius: 9999px;
+  background-color: #2F3D53;
+  box-shadow: inset 0 2px 5px rgba(16, 24, 37, 0.45);
+  overflow: visible;
+}
+
+.dcp-dot-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 9999px;
+}
+
+.dcp-dot-thumb {
+  position: absolute;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+  background: linear-gradient(145deg, #F5EAE0 0%, #E9D9CA 75%);
+  border: 3px solid #FFFFFF;
+  box-shadow:
+    0 6px 14px rgba(18, 25, 38, 0.45),
+    0 0 0 2px rgba(77, 96, 128, 0.35);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(51, 65, 89, 0.4);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(233, 217, 202, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 114, 30, 0.65);
 }

@@ -17,12 +17,12 @@ export default function SidebarNavItem({
       aria-label={label}
       title={collapsed ? label : undefined}
       className={({ isActive }) =>
-        `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+        `group flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition ${
           collapsed ? 'lg:justify-center lg:px-2' : ''
         } ${
           isActive
-            ? 'bg-slate-900 text-white'
-            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            ? 'dcp-btn-flame font-bold text-[#1B2433]'
+            : 'text-[#E9D9CA]/78 hover:bg-[#4D6080]/70 hover:text-[#FFFFFF]'
         }`
       }
     >

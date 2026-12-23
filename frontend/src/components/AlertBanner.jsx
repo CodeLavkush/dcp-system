@@ -1,45 +1,41 @@
-import {
-  faCircleCheck,
-  faCircleExclamation,
-  faTriangleExclamation,
-  faXmark,
-} from '@fortawesome/free-solid-svg-icons';
-import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { CheckCircle2, AlertTriangle, X, AlertCircle } from 'lucide-react';
 
 export default function AlertBanner({ type = 'error', message, onDismiss }) {
   if (!message) return null;
 
-  const styles =
+  const config =
     type === 'success'
-      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+      ? {
+          wrap: 'border-[#E9D9CA]/40 bg-[#E9D9CA] text-[#1F2A3C]',
+          icon: <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E5A44]" />,
+        }
       : type === 'warning'
-        ? 'border-amber-200 bg-amber-50 text-amber-800'
-        : 'border-rose-200 bg-rose-50 text-rose-800';
-
-  const icon =
-    type === 'success'
-      ? faCircleCheck
-      : type === 'warning'
-        ? faTriangleExclamation
-        : faCircleExclamation;
+        ? {
+            wrap: 'border-[#F4721E]/50 bg-[#F4721E]/20 text-[#F6EDE4]',
+            icon: <AlertTriangle className="h-4 w-4 shrink-0 text-[#F4721E]" />,
+          }
+        : {
+            wrap: 'border-[#F4721E]/60 bg-[#322C34]/90 text-[#F6EDE4]',
+            icon: <AlertCircle className="h-4 w-4 shrink-0 text-[#F4721E]" />,
+          };
 
   return (
     <div
-      className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${styles}`}
+      className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-md backdrop-blur-sm ${config.wrap}`}
       role="alert"
     >
-      <span className="inline-flex min-w-0 flex-1 items-start gap-2">
-        <FontAwesomeIcon icon={icon} className="mt-0.5 shrink-0" />
-        <span className="min-w-0 break-words">{message}</span>
-      </span>
+      <div className="flex min-w-0 items-center gap-2.5">
+        {config.icon}
+        <span className="break-words">{message}</span>
+      </div>
       {onDismiss && (
         <button
           type="button"
           onClick={onDismiss}
-          className="inline-flex shrink-0 items-center gap-1 text-xs font-medium opacity-70 hover:opacity-100"
+          aria-label="Dismiss message"
+          className="shrink-0 rounded-full p-1 opacity-75 transition hover:bg-black/10 hover:opacity-100"
         >
-          <FontAwesomeIcon icon={faXmark} />
-          <span>Dismiss</span>
+          <X className="h-3.5 w-3.5" />
         </button>
       )}
     </div>
