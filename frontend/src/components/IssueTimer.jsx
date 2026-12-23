@@ -46,12 +46,12 @@ function IssueTimerInner({
 
   if (!isOpen) {
     return (
-      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600">
+      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-3 py-1 text-xs font-semibold text-[#E9D9CA]">
         <FontAwesomeIcon icon={faCircleCheck} />
         <span>
           Timer stopped ({status === 'RESOLVED' ? 'Resolved' : 'Rejected'})
         </span>
-        <span className="text-slate-400">• Limit: {durationLabel}</span>
+        <span className="opacity-70">• Limit: {durationLabel}</span>
       </div>
     );
   }
@@ -69,10 +69,10 @@ function IssueTimerInner({
 
     if (isTopEscalated) {
       return (
-        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700">
+        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/40 bg-[#F4721E] px-3 py-1 text-xs font-extrabold text-[#1B2433] shadow-sm">
           <FontAwesomeIcon icon={faTriangleExclamation} />
           <span>Escalated to Top-Level Authority</span>
-          <span className="font-normal text-rose-600">
+          <span className="font-semibold opacity-80">
             (No action within admin timer)
           </span>
         </div>
@@ -94,10 +94,10 @@ function IssueTimerInner({
 
       return (
         <div
-          className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+          className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold ${
             isUrgent
-              ? 'border-rose-200 bg-rose-50 text-rose-700'
-              : 'border-orange-200 bg-orange-50 text-orange-800'
+              ? 'border-[#F4721E] bg-[#F4721E] text-[#1B2433]'
+              : 'border-[#F4721E]/60 bg-[#F4721E]/22 text-[#FFD6B9]'
           }`}
         >
           <FontAwesomeIcon icon={faTriangleExclamation} />
@@ -116,23 +116,23 @@ function IssueTimerInner({
 
     if (routedTo === 'ADMIN') {
       return (
-        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-purple-200 bg-purple-50 px-2.5 py-1 text-xs font-medium text-purple-800">
+        <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-[#F4721E]/45 bg-[#F4721E]/18 px-3 py-1 text-xs font-bold text-[#FFD6B9]">
           <FontAwesomeIcon icon={faClock} />
           <span className="tabular-nums">
             Admin Escalation Timer: {formatCountdown(remainingMiddleSec)}
           </span>
-          <span className="text-purple-600">(Set: {durationLabel})</span>
+          <span className="font-medium opacity-75">(Set: {durationLabel})</span>
         </div>
       );
     }
 
     return (
-      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600">
+      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-3 py-1 text-xs font-semibold text-[#E9D9CA]">
         <FontAwesomeIcon icon={faClock} />
         <span className="tabular-nums">
           Worker Window: {formatCountdown(remainingMiddleSec)} left
         </span>
-        <span className="text-slate-400">• Escalates if unresolved</span>
+        <span className="opacity-65">• Escalates if unresolved</span>
       </div>
     );
   }
@@ -144,10 +144,10 @@ function IssueTimerInner({
 
   if (isEscalated) {
     return (
-      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700">
+      <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[#E9D9CA]/35 bg-[#F4721E] px-3 py-1 text-xs font-extrabold text-[#1B2433]">
         <FontAwesomeIcon icon={faTriangleExclamation} />
         <span>Escalated</span>
-        <span className="font-normal text-rose-600">
+        <span className="font-semibold opacity-80">
           ({durationLabel} window finished)
         </span>
       </div>
@@ -162,17 +162,17 @@ function IssueTimerInner({
 
   return (
     <div
-      className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+      className={`mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold ${
         isUrgent
-          ? 'border-amber-200 bg-amber-50 text-amber-800'
-          : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+          ? 'border-[#F4721E]/70 bg-[#F4721E]/24 text-[#FFD6B9]'
+          : 'border-[#E9D9CA]/35 bg-[#E9D9CA]/16 text-[#F6EDE4]'
       }`}
     >
       <FontAwesomeIcon icon={faClock} />
       <span className="tabular-nums">
         Time Left: {formatCountdown(remainingSec)}
       </span>
-      <span className="font-normal opacity-80">(Limit: {durationLabel})</span>
+      <span className="font-medium opacity-75">(Limit: {durationLabel})</span>
     </div>
   );
 }

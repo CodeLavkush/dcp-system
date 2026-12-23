@@ -30,7 +30,7 @@ export function IssueActionButtons({ issue, role, controller }) {
         type="button"
         disabled={isBusy}
         onClick={() => controller.handleDelete(issue)}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex items-center gap-1.5 rounded-full border border-[#F4721E]/55 bg-[#F4721E]/14 px-3.5 py-1.5 text-xs font-bold text-[#FFD6B9] transition hover:bg-[#F4721E]/28 disabled:cursor-not-allowed disabled:opacity-50"
       >
         <FontAwesomeIcon icon={faTrash} />
         {isBusy ? 'Removing...' : 'Delete'}
@@ -56,7 +56,7 @@ export function IssueActionButtons({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={() => controller.handleAccept(issue)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#E9D9CA] px-3.5 py-1.5 text-xs font-bold text-[#1F2A3C] transition hover:brightness-105 disabled:opacity-60"
           >
             <FontAwesomeIcon icon={faCheck} />
             <span>Accept</span>
@@ -67,7 +67,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.toggleForm(issue, 'progress')}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#E9D9CA]/28 bg-[#4D6080]/55 px-3.5 py-1.5 text-xs font-semibold text-[#F6EDE4] transition hover:bg-[#586D91] disabled:opacity-60"
         >
           <FontAwesomeIcon icon={faPenToSquare} />
           <span>Update Progress</span>
@@ -77,7 +77,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.handleResolve(issue)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+          className="dcp-btn-flame inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold disabled:opacity-60"
         >
           <FontAwesomeIcon icon={faCircleCheck} />
           <span>Resolve</span>
@@ -87,7 +87,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.toggleForm(issue, 'workerReject')}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#F4721E]/55 px-3.5 py-1.5 text-xs font-bold text-[#FFBE94] transition hover:bg-[#F4721E]/18 disabled:opacity-60"
         >
           <FontAwesomeIcon icon={faXmark} />
           <span>Reject</span>
@@ -104,7 +104,7 @@ export function IssueActionButtons({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={() => controller.handleResolve(issue)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#E9D9CA] px-3.5 py-1.5 text-xs font-bold text-[#1F2A3C] transition hover:brightness-105 disabled:opacity-60"
           >
             <FontAwesomeIcon icon={faCircleCheck} />
             <span>Resolve</span>
@@ -115,7 +115,7 @@ export function IssueActionButtons({ issue, role, controller }) {
           type="button"
           disabled={isBusy}
           onClick={() => controller.toggleForm(issue, 'adminReject')}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#F4721E]/55 px-3.5 py-1.5 text-xs font-bold text-[#FFBE94] transition hover:bg-[#F4721E]/18 disabled:opacity-60"
         >
           <FontAwesomeIcon icon={faXmark} />
           <span>Close / Reject</span>
@@ -155,12 +155,12 @@ export function IssueActionForm({ issue, role, controller }) {
     return (
       <form
         onSubmit={(e) => controller.handleProgressSubmit(e, issue)}
-        className="mt-3 flex flex-col gap-2 rounded-lg bg-slate-50 p-3 sm:flex-row sm:flex-wrap sm:items-end"
+        className="mt-3 flex flex-col gap-2.5 rounded-2xl border border-[#E9D9CA]/16 bg-[#2F3D53] p-3.5 sm:flex-row sm:flex-wrap sm:items-end"
       >
         <div className="w-full min-w-0 sm:w-auto">
           <label
             htmlFor={stateSelectId}
-            className="mb-1 block text-xs font-medium text-slate-700"
+            className="mb-1 block text-xs font-semibold text-[#E9D9CA]/80"
           >
             State
           </label>
@@ -168,7 +168,7 @@ export function IssueActionForm({ issue, role, controller }) {
             id={stateSelectId}
             value={controller.progressState}
             onChange={(e) => controller.setProgressState(e.target.value)}
-            className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:w-auto"
+            className="dcp-input !w-full !rounded-xl !py-1.5 !text-xs sm:!w-auto"
           >
             {WORKER_PROGRESS_STATES.map((state) => (
               <option key={state} value={state}>
@@ -181,9 +181,9 @@ export function IssueActionForm({ issue, role, controller }) {
         <div className="w-full min-w-0 sm:min-w-[200px] sm:flex-1">
           <label
             htmlFor={noteInputId}
-            className="mb-1 block text-xs font-medium text-slate-700"
+            className="mb-1 block text-xs font-semibold text-[#E9D9CA]/80"
           >
-            Note <span className="text-slate-400">(optional)</span>
+            Note <span className="opacity-60">(optional)</span>
           </label>
           <input
             id={noteInputId}
@@ -192,7 +192,7 @@ export function IssueActionForm({ issue, role, controller }) {
             value={controller.progressNote}
             onChange={(e) => controller.setProgressNote(e.target.value)}
             placeholder="Work update note..."
-            className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="dcp-input !rounded-xl !py-1.5 !text-xs"
           />
         </div>
 
@@ -200,7 +200,7 @@ export function IssueActionForm({ issue, role, controller }) {
           <button
             type="submit"
             disabled={isBusy}
-            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+            className="dcp-btn-flame rounded-full px-4 py-1.5 text-xs font-bold disabled:opacity-60"
           >
             {isBusy ? 'Saving...' : 'Save'}
           </button>
@@ -208,7 +208,7 @@ export function IssueActionForm({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={controller.closeForm}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            className="rounded-full border border-[#E9D9CA]/25 px-3.5 py-1.5 text-xs font-semibold text-[#E9D9CA]/80 hover:text-white disabled:opacity-60"
           >
             Cancel
           </button>
@@ -227,12 +227,12 @@ export function IssueActionForm({ issue, role, controller }) {
     return (
       <form
         onSubmit={(e) => controller.handleRejectSubmit(e, issue)}
-        className="mt-3 flex flex-col gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 sm:flex-row sm:flex-wrap sm:items-end"
+        className="mt-3 flex flex-col gap-2.5 rounded-2xl border border-[#F4721E]/45 bg-[#F4721E]/14 p-3.5 sm:flex-row sm:flex-wrap sm:items-end"
       >
         <div className="w-full min-w-0 sm:min-w-[220px] sm:flex-1">
           <label
             htmlFor={reasonInputId}
-            className="mb-1 block text-xs font-medium text-rose-800"
+            className="mb-1 block text-xs font-bold text-[#FFD6B9]"
           >
             {isAdminReject
               ? 'Closure / Rejection Reason *'
@@ -251,7 +251,7 @@ export function IssueActionForm({ issue, role, controller }) {
                 ? 'Reason for closing/rejecting complaint...'
                 : 'e.g. Requires an electrician'
             }
-            className="w-full min-w-0 rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs"
+            className="dcp-input !rounded-xl !py-1.5 !text-xs"
           />
         </div>
 
@@ -259,7 +259,7 @@ export function IssueActionForm({ issue, role, controller }) {
           <button
             type="submit"
             disabled={isBusy}
-            className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+            className="dcp-btn-flame rounded-full px-4 py-1.5 text-xs font-bold disabled:opacity-60"
           >
             {isBusy
               ? 'Submitting...'
@@ -271,7 +271,7 @@ export function IssueActionForm({ issue, role, controller }) {
             type="button"
             disabled={isBusy}
             onClick={controller.closeForm}
-            className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+            className="rounded-full border border-[#E9D9CA]/25 px-3.5 py-1.5 text-xs font-semibold text-[#E9D9CA]/80 hover:text-white disabled:opacity-60"
           >
             Cancel
           </button>

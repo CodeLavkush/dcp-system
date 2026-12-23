@@ -9,7 +9,7 @@ export default function PaginationBar({
   if (!pagination || pagination.total === 0) return null;
 
   return (
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E9D9CA]/12 pt-3.5 text-xs font-medium text-[#E9D9CA]/75">
       <span>
         Page {pagination.page} of {pagination.totalPages} ({pagination.total}{' '}
         total)
@@ -21,7 +21,7 @@ export default function PaginationBar({
             type="button"
             disabled={loading || !pagination.hasPrevPage}
             onClick={() => onPageChange(pagination.page - 1)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="dcp-btn-slate inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold disabled:opacity-45"
           >
             <FontAwesomeIcon icon={faArrowLeft} />
             <span>Previous</span>
@@ -30,7 +30,7 @@ export default function PaginationBar({
             type="button"
             disabled={loading || !pagination.hasNextPage}
             onClick={() => onPageChange(pagination.page + 1)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="dcp-btn-slate inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold disabled:opacity-45"
           >
             <span>Next</span>
             <FontAwesomeIcon icon={faArrowRight} />

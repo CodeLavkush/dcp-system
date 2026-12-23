@@ -1,6 +1,7 @@
 import { faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import gsap from 'gsap';
 import { workerApi } from '../api/endpoints.js';
 import {
   IssueActionButtons,
@@ -13,6 +14,7 @@ import PageHeader from '../components/PageHeader.jsx';
 import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { useToast } from '../store/ToastContext.jsx';
+import { animateEntrance } from '../utils/animations.js';
 import { ISSUE_STATUSES } from '../utils/constants.js';
 import { useIssueActions } from '../utils/useIssueActions.js';
 
@@ -31,6 +33,8 @@ export default function WorkerDashboard() {
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  const listRef = useRef(null);
+
   const fetchAssignedIssues = useCallback(async () => {
     setLoading(true);
     try {
@@ -47,6 +51,14 @@ export default function WorkerDashboard() {
       setLoading(false);
     }
   }, [statusFilter, page, toast]);
+
+  useEffect(() => {
+    if (loading) return undefined;
+    const ctx = gsap.context(() => {
+      animateEntrance(listRef.current, '.gsap-card', { y: 14, stagger: 0.05 });
+    }, listRef);
+    return () => ctx.revert();
+  }, [loading, issues.length, page, statusFilter]);
 
   useEffect(() => {
     let active = true;
@@ -130,7 +142,7 @@ export default function WorkerDashboard() {
               aria-label="Filter assigned complaints by status"
               value={statusFilter}
               onChange={(e) => handleStatusFilterChange(e.target.value)}
-              className="max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+              className="dcp-input-on-sand !w-auto !rounded-full !py-2 !text-xs font-bold"
             >
               <option value="">All Statuses</option>
               {ISSUE_STATUSES.map((s) => (
@@ -143,7 +155,7 @@ export default function WorkerDashboard() {
               type="button"
               onClick={fetchAssignedIssues}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className="dcp-btn-slate inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold disabled:opacity-60"
             >
               <FontAwesomeIcon icon={faRotateRight} />
               <span>Refresh</span>
@@ -152,50 +164,52 @@ export default function WorkerDashboard() {
         }
       />
 
-      <section className="space-y-3">
-        {loading ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500 sm:p-8">
-            Loading assigned complaints...
-          </div>
-        ) : issues.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500 sm:p-8">
-            No complaints currently assigned to you.
-          </div>
-        ) : (
-          issues.map((issue) => (
-            <IssueCard
-              key={issue.id}
-              issue={issue}
-              viewerRole={user?.role}
-              showTimer
-              showDescription
-              showProgress
-              showImage
-              onOpenDetail={openDetail}
-              footerActions={
-                <IssueActionButtons
-                  issue={issue}
-                  role={user?.role}
-                  controller={issueActions}
-                />
-              }
-              belowFooter={
-                <IssueActionForm
-                  issue={issue}
-                  role={user?.role}
-                  controller={issueActions}
-                />
-              }
-            />
-          ))
-        )}
-      </section>
+      <section className="dcp-card-slate rounded-[32px] p-4 sm:p-6">
+        <div ref={listRef} className="space-y-3">
+          {loading ? (
+            <p className="py-8 text-center text-sm text-[#E9D9CA]/65">
+              Loading assigned complaints...
+            </p>
+          ) : issues.length === 0 ? (
+            <p className="dcp-surface-recessed rounded-2xl py-8 text-center text-sm text-[#E9D9CA]/65">
+              No complaints currently assigned to you.
+            </p>
+          ) : (
+            issues.map((issue) => (
+              <IssueCard
+                key={issue.id}
+                issue={issue}
+                viewerRole={user?.role}
+                showTimer
+                showDescription
+                showProgress
+                showImage
+                onOpenDetail={openDetail}
+                footerActions={
+                  <IssueActionButtons
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
+                belowFooter={
+                  <IssueActionForm
+                    issue={issue}
+                    role={user?.role}
+                    controller={issueActions}
+                  />
+                }
+              />
+            ))
+          )}
+        </div>
 
-      <PaginationBar
-        pagination={pagination}
-        loading={loading}
-        onPageChange={handlePageChange}
-      />
+        <PaginationBar
+          pagination={pagination}
+          loading={loading}
+          onPageChange={handlePageChange}
+        />
+      </section>
 
       <IssueDetailModal
         issue={detailIssue}

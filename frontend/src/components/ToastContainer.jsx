@@ -11,23 +11,23 @@ import { useToast } from '../store/ToastContext.jsx';
 
 const TOAST_STYLES = {
   success: {
-    container: 'border-emerald-200 bg-emerald-50 text-emerald-900',
-    iconClass: 'text-emerald-600',
+    container: 'border-[#E9D9CA] bg-[#E9D9CA] text-[#1F2A3C]',
+    iconClass: 'text-[#4D6080]',
     icon: faCircleCheck,
   },
   warning: {
-    container: 'border-amber-200 bg-amber-50 text-amber-900',
-    iconClass: 'text-amber-600',
+    container: 'border-[#F4721E] bg-[#36455E] text-[#F6EDE4]',
+    iconClass: 'text-[#F4721E]',
     icon: faTriangleExclamation,
   },
   info: {
-    container: 'border-sky-200 bg-sky-50 text-sky-900',
-    iconClass: 'text-sky-600',
+    container: 'border-[#E9D9CA]/30 bg-[#3D4E69] text-[#F6EDE4]',
+    iconClass: 'text-[#E9D9CA]',
     icon: faCircleInfo,
   },
   error: {
-    container: 'border-rose-200 bg-rose-50 text-rose-900',
-    iconClass: 'text-rose-600',
+    container: 'border-[#F4721E] bg-[#F4721E] text-[#1B2433]',
+    iconClass: 'text-[#1B2433]',
     icon: faCircleExclamation,
   },
 };
@@ -53,7 +53,7 @@ export default function ToastContainer() {
             key={item.id}
             role={isAssertive ? 'alert' : 'status'}
             aria-live={isAssertive ? 'assertive' : 'polite'}
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-sm shadow-lg transition-all ${style.container}`}
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-xl transition-all ${style.container}`}
           >
             <FontAwesomeIcon
               icon={style.icon}
@@ -61,9 +61,9 @@ export default function ToastContainer() {
             />
             <div className="min-w-0 flex-1">
               {item.title && (
-                <p className="text-xs font-semibold">{item.title}</p>
+                <p className="text-xs font-extrabold">{item.title}</p>
               )}
-              <p className="break-words text-xs font-medium leading-relaxed sm:text-sm">
+              <p className="break-words text-xs font-semibold leading-relaxed sm:text-sm">
                 {item.message}
               </p>
             </div>
@@ -71,7 +71,7 @@ export default function ToastContainer() {
               type="button"
               onClick={() => dismissToast(item.id)}
               aria-label="Close notification"
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-70 transition hover:bg-black/5 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-slate-400"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-75 transition hover:bg-black/10 hover:opacity-100"
             >
               <FontAwesomeIcon icon={faXmark} className="text-xs" />
             </button>

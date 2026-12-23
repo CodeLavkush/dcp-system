@@ -1,29 +1,23 @@
 import { faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import gsap from 'gsap';
 import { authApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
+import AvatarCircle from '../components/AvatarCircle.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
+import { animateEntrance } from '../utils/animations.js';
 import { getApiErrorMessage } from '../utils/formatters.js';
-
-function getInitials(profile) {
-  if (!profile) return 'U';
-  if (profile.role === 'ADMIN') return 'AD';
-  const first = profile.firstName?.[0] || '';
-  const last = profile.lastName?.[0] || '';
-  const initials = `${first}${last}`.toUpperCase();
-  return initials || profile.email?.[0]?.toUpperCase() || 'U';
-}
 
 function ProfileField({ label, value, mono = false }) {
   return (
-    <div className="min-w-0 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
-      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+    <div className="dcp-surface-recessed min-w-0 rounded-2xl px-4 py-3">
+      <p className="text-[11px] font-bold tracking-wider text-[#E9D9CA]/60 uppercase">
         {label}
       </p>
       <p
-        className={`mt-0.5 break-all text-sm text-slate-900 ${
+        className={`mt-1 break-all text-sm font-semibold text-[#F6EDE4] ${
           mono ? 'font-mono text-xs' : ''
         }`}
       >
@@ -38,6 +32,14 @@ export default function ProfilePage() {
   const [profile, setProfile] = useState(user);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const pageRef = useRef(null);
+
+  useEffect(() => {
+    const ctx = gsap.context(() => {
+      animateEntrance(pageRef.current, '.gsap-stagger', { stagger: 0.08 });
+    }, pageRef);
+    return () => ctx.revert();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -90,22 +92,24 @@ export default function ProfilePage() {
         'User Profile';
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        title="My Profile"
-        subtitle="View your authenticated account information and role details."
-        actions={
-          <button
-            type="button"
-            disabled={loading}
-            onClick={handleRefresh}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <FontAwesomeIcon icon={faRotateRight} />
-            <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
-          </button>
-        }
-      />
+    <div ref={pageRef} className="space-y-5">
+      <div className="gsap-stagger">
+        <PageHeader
+          title="My Profile"
+          subtitle="Authenticated account information and institutional role details."
+          actions={
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleRefresh}
+              className="dcp-btn-slate inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold disabled:opacity-50"
+            >
+              <FontAwesomeIcon icon={faRotateRight} />
+              <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
+          }
+        />
+      </div>
 
       <AlertBanner
         type="error"
@@ -113,21 +117,27 @@ export default function ProfilePage() {
         onDismiss={() => setError('')}
       />
 
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
-        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:gap-3.5 sm:p-4">
-          <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-slate-900 text-sm font-semibold text-white">
-            {getInitials(currentProfile)}
-          </span>
+      <section className="gsap-stagger dcp-card-slate space-y-5 rounded-[32px] p-5 sm:p-6">
+        <div
+          className="dcp-card-sand relative flex flex-wrap items-center gap-4 overflow-hidden rounded-[26px] p-5"
+          style={{ '--notch-bg': '#435572' }}
+        >
+          <AvatarCircle
+            name={fullName}
+            size="xl"
+            toneIndex={role === 'ADMIN' ? 1 : role === 'WORKER' ? 2 : 0}
+            ringClass="ring-4 ring-[#4D6080]"
+          />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-base font-semibold text-slate-900">
+            <p className="truncate text-lg font-extrabold text-[#1F2A3C]">
               {fullName}
             </p>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-700">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center rounded-full bg-[#4D6080] px-3 py-0.5 text-[11px] font-bold tracking-wide text-[#E9D9CA] uppercase">
                 {role}
               </span>
               {currentProfile?.workerRole && (
-                <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-sky-700">
+                <span className="inline-flex items-center rounded-full bg-[#F4721E] px-3 py-0.5 text-[11px] font-bold tracking-wide text-[#1B2433] uppercase">
                   {currentProfile.workerRole}
                 </span>
               )}
@@ -194,14 +204,14 @@ export default function ProfilePage() {
               <ProfileField label="Account Role" value={currentProfile.role} />
               <ProfileField label="Admin ID" value={currentProfile.id} mono />
             </div>
-            <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <p className="dcp-surface-recessed rounded-2xl px-4 py-3 text-xs text-[#E9D9CA]/75">
               Admin accounts authenticate with an institutional secret code and
               do not store separate name or email fields.
             </p>
           </div>
         )}
 
-        <p className="text-[11px] text-slate-400">
+        <p className="text-[11px] font-medium text-[#E9D9CA]/45">
           Read-only account summary from{' '}
           <span className="font-mono">/auth/me</span>
         </p>

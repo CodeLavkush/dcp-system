@@ -1,6 +1,7 @@
 import { faRotateRight } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import gsap from 'gsap';
 import { studentApi } from '../api/endpoints.js';
 import {
   IssueActionButtons,
@@ -12,6 +13,7 @@ import PageHeader from '../components/PageHeader.jsx';
 import PaginationBar from '../components/PaginationBar.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { useToast } from '../store/ToastContext.jsx';
+import { animateEntrance } from '../utils/animations.js';
 import { ISSUE_STATUSES } from '../utils/constants.js';
 import { useIssueActions } from '../utils/useIssueActions.js';
 
@@ -30,6 +32,8 @@ export default function StudentComplaintsPage() {
   const [detailIssue, setDetailIssue] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  const listRef = useRef(null);
+
   const fetchMyIssues = useCallback(async () => {
     setLoadingIssues(true);
     try {
@@ -46,6 +50,14 @@ export default function StudentComplaintsPage() {
       setLoadingIssues(false);
     }
   }, [statusFilter, page, toast]);
+
+  useEffect(() => {
+    if (loadingIssues) return undefined;
+    const ctx = gsap.context(() => {
+      animateEntrance(listRef.current, '.gsap-card', { y: 14, stagger: 0.045 });
+    }, listRef);
+    return () => ctx.revert();
+  }, [loadingIssues, issues.length, page, statusFilter]);
 
   useEffect(() => {
     let active = true;
@@ -117,14 +129,14 @@ export default function StudentComplaintsPage() {
     <div className="space-y-5">
       <PageHeader
         title="My Complaints"
-        subtitle="Track your complaint status and updates."
+        subtitle="Track your complaint receipts, worker progress, and live updates."
         actions={
           <>
             <select
               aria-label="Filter complaints by status"
               value={statusFilter}
               onChange={(e) => handleStatusFilterChange(e.target.value)}
-              className="max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+              className="dcp-input-on-sand !w-auto !rounded-full !py-2 !text-xs font-bold"
             >
               <option value="">All Statuses</option>
               {ISSUE_STATUSES.map((status) => (
@@ -137,7 +149,7 @@ export default function StudentComplaintsPage() {
               type="button"
               onClick={fetchMyIssues}
               disabled={loadingIssues}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className="dcp-btn-slate inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold disabled:opacity-60"
             >
               <FontAwesomeIcon icon={faRotateRight} />
               <span>Refresh</span>
@@ -146,14 +158,14 @@ export default function StudentComplaintsPage() {
         }
       />
 
-      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
-        <div className="space-y-3">
+      <section className="dcp-card-slate rounded-[32px] p-4 sm:p-6">
+        <div ref={listRef} className="space-y-3">
           {loadingIssues ? (
-            <p className="py-6 text-center text-sm text-slate-500">
+            <p className="py-8 text-center text-sm text-[#E9D9CA]/65">
               Loading your complaints...
             </p>
           ) : issues.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">
+            <p className="dcp-surface-recessed rounded-2xl py-8 text-center text-sm text-[#E9D9CA]/65">
               No complaints found.
             </p>
           ) : (
@@ -164,7 +176,7 @@ export default function StudentComplaintsPage() {
                 viewerRole={user?.role}
                 showDescription
                 showId
-                detailLabel="View Details"
+                detailLabel="View Receipt"
                 onOpenDetail={openIssueDetail}
                 footerActions={
                   <IssueActionButtons
