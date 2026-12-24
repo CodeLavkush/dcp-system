@@ -14,6 +14,7 @@ export default function ConfirmModal({
   title = 'Confirm Action',
   message,
   subject = '',
+  subjectLabel = 'Complaint',
   cancelLabel = 'Cancel',
   confirmLabel = 'Confirm',
   loadingLabel = 'Processing...',
@@ -99,7 +100,7 @@ export default function ConfirmModal({
           {subject && (
             <div className="dcp-card-sand rounded-2xl px-4 py-3 text-[#1F2A3C]">
               <p className="text-[10px] font-bold tracking-wider text-[#4D6080] uppercase">
-                Complaint
+                {subjectLabel}
               </p>
               <p className="mt-0.5 break-words text-xs font-extrabold">
                 {subject}

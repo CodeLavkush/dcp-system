@@ -10,6 +10,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { adminApi } from '../api/endpoints.js';
+import ConfirmModal from '../components/ConfirmModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import { useToast } from '../store/ToastContext.jsx';
 import { animateEntrance } from '../utils/animations.js';
@@ -40,6 +41,8 @@ export default function AdminRoomsPage() {
   });
   const [editingRoomWorkersId, setEditingRoomWorkersId] = useState('');
   const [selectedRoomWorkerIds, setSelectedRoomWorkerIds] = useState([]);
+  const [pendingDeleteRoom, setPendingDeleteRoom] = useState(null);
+  const deletingRoomRef = useRef(false);
 
   const loadRoomsAndWorkers = useCallback(async () => {
     setLoading(true);
@@ -149,12 +152,23 @@ export default function AdminRoomsPage() {
     }
   };
 
-  const handleDeleteRoom = async (room) => {
-    const confirmed = window.confirm(
-      `Delete ${formatRoomLabel(room)}? Rooms with existing complaints cannot be deleted.`
-    );
-    if (!confirmed) return;
+  const handleDeleteRoom = (room) => {
+    if (deletingRoomRef.current || busyKey) return;
+    setPendingDeleteRoom(room);
+  };
 
+  const cancelDeleteRoom = useCallback(() => {
+    if (deletingRoomRef.current) return;
+    setPendingDeleteRoom(null);
+  }, []);
+
+  const confirmDeleteRoom = useCallback(async () => {
+    const room = pendingDeleteRoom;
+    if (!room?.id || deletingRoomRef.current || busyKey) {
+      return;
+    }
+
+    deletingRoomRef.current = true;
     setBusyKey(`room-${room.id}`);
     try {
       await adminApi.deleteRoom(room.id);
@@ -165,14 +179,24 @@ export default function AdminRoomsPage() {
         setEditingRoomWorkersId('');
         setSelectedRoomWorkerIds([]);
       }
+      setPendingDeleteRoom(null);
       toast.success('Room deleted.');
       await loadRoomsAndWorkers();
     } catch (err) {
+      setPendingDeleteRoom(null);
       toast.apiError(err, 'Failed to delete room');
     } finally {
+      deletingRoomRef.current = false;
       setBusyKey('');
     }
-  };
+  }, [
+    busyKey,
+    editingRoomId,
+    editingRoomWorkersId,
+    loadRoomsAndWorkers,
+    pendingDeleteRoom,
+    toast,
+  ]);
 
   const toggleWorkerForRoom = (workerId) => {
     setSelectedRoomWorkerIds((prev) =>
@@ -513,6 +537,23 @@ export default function AdminRoomsPage() {
           </div>
         </section>
       </div>
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteRoom)}
+        title="Delete Room"
+        message="Are you sure you want to delete this room? Rooms with existing complaints cannot be deleted."
+        subject={pendingDeleteRoom ? formatRoomLabel(pendingDeleteRoom) : ''}
+        subjectLabel="Room"
+        cancelLabel="Cancel"
+        confirmLabel="Delete Room"
+        loadingLabel="Deleting..."
+        loading={
+          Boolean(pendingDeleteRoom?.id) &&
+          busyKey === `room-${pendingDeleteRoom.id}`
+        }
+        onCancel={cancelDeleteRoom}
+        onConfirm={confirmDeleteRoom}
+      />
     </div>
   );
 }
