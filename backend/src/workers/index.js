@@ -1,25 +1,64 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import env from '../config/env.js';
 import { connectDB, disconnectDB } from '../db/index.js';
 import { connectRedis, disconnectRedis } from '../config/redis.js';
+import * as issueMetadata from '../services/issueMetadata.service.js';
+import * as storageService from '../services/storage.service.js';
 import logger from '../utils/logger.js';
 import { startEmailWorker } from './email.worker.js';
 import { startEscalationWorker } from './escalation.worker.js';
 
 let activeWorkers = [];
+let uploadCleanupTimer = null;
 
-export function startWorkers() {
+export async function runUploadCleanupSweep(options = {}) {
+  const metaSvc = options.metadataService || issueMetadata;
+  const storSvc = options.storageService || storageService;
+  const appEnv = options.env || env;
+  try {
+    return await metaSvc.cleanupExpiredUploads({
+      storageService: storSvc,
+      env: appEnv,
+      nowMs: options.nowMs,
+      batchSize: options.batchSize,
+    });
+  } catch (err) {
+    logger.warn('Periodic expired upload cleanup sweep failed cleanly', {
+      error: err?.message,
+    });
+    return { deleted: 0, skipped: 0, abortedReason: 'ERROR' };
+  }
+}
+
+export function startWorkers(options = {}) {
   if (activeWorkers.length > 0) {
     return activeWorkers;
   }
   const emailWorker = startEmailWorker();
   const escalationWorker = startEscalationWorker();
   activeWorkers = [emailWorker, escalationWorker];
+
+  const intervalMs =
+    options.cleanupIntervalMs ?? env.UPLOAD_CLEANUP_INTERVAL_MS ?? 300000;
+  if (!uploadCleanupTimer && intervalMs > 0) {
+    uploadCleanupTimer = setInterval(() => {
+      runUploadCleanupSweep();
+    }, intervalMs);
+    if (typeof uploadCleanupTimer.unref === 'function') {
+      uploadCleanupTimer.unref();
+    }
+  }
+
   logger.info('BullMQ email and escalation workers started');
   return activeWorkers;
 }
 
 export async function stopWorkers() {
+  if (uploadCleanupTimer) {
+    clearInterval(uploadCleanupTimer);
+    uploadCleanupTimer = null;
+  }
   if (activeWorkers.length === 0) {
     return;
   }

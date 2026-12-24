@@ -9,34 +9,62 @@ import {
   authenticate,
   requireRole,
 } from './middlewares/auth.middleware.js';
+import { createCsrfMiddleware } from './middlewares/csrf.middleware.js';
 import {
   errorHandler,
   notFoundHandler,
 } from './middlewares/error.middleware.js';
+import { createRateLimiters } from './middlewares/rateLimit.middleware.js';
 import { healthCheckHandler } from './routes/health.routes.js';
-import apiRouter from './routes/index.js';
+import { createApiRouter } from './routes/index.js';
 import { USER_ROLES } from './utils/constants.js';
 import logger from './utils/logger.js';
 
 export function createApp(options = {}) {
   const app = express();
+  const appEnv = options.env || env;
+  const rateLimiters =
+    options.rateLimiters ||
+    createRateLimiters(appEnv, options.rateLimitOptions || {});
 
+  app.locals.env = appEnv;
   app.locals.services = options.services || {};
-  app.set('trust proxy', 1);
+  app.locals.rateLimiters = rateLimiters;
+  app.set('trust proxy', appEnv.TRUST_PROXY ?? false);
 
-  const corsOrigin = env.CORS_ORIGINS.includes('*')
-    ? true
-    : (origin, callback) => {
-        if (!origin || env.CORS_ORIGINS.includes(origin)) {
-          return callback(null, true);
-        }
-        return callback(null, false);
-      };
+  const allowedOrigins = new Set();
+  for (const rawOrigin of appEnv.CORS_ORIGINS || []) {
+    if (!rawOrigin || rawOrigin === '*') {
+      continue;
+    }
+    try {
+      allowedOrigins.add(new URL(rawOrigin).origin);
+    } catch {
+      // Ignore malformed origin entries cleanly
+    }
+  }
+
+  const corsOrigin = (origin, callback) => {
+    if (!origin) {
+      return callback(null, false);
+    }
+    try {
+      const normalized = new URL(origin).origin;
+      return callback(
+        null,
+        normalized !== 'null' && allowedOrigins.has(normalized)
+      );
+    } catch {
+      return callback(null, false);
+    }
+  };
 
   app.use(
     cors({
       origin: corsOrigin,
       credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
     })
   );
 
@@ -57,10 +85,9 @@ export function createApp(options = {}) {
   });
 
   app.use(express.json({ limit: '1mb' }));
-  app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser());
 
-  if (env.NODE_ENV === 'development') {
+  if (appEnv.NODE_ENV === 'development') {
     app.use((req, res, next) => {
       const start = Date.now();
       res.on('finish', () => {
@@ -76,7 +103,7 @@ export function createApp(options = {}) {
   }
 
   const openApiSpec = buildOpenApiSpec();
-  const swaggerAccess = options.swaggerAccess || env.SWAGGER_ACCESS;
+  const swaggerAccess = options.swaggerAccess || appEnv.SWAGGER_ACCESS;
 
   app.get('/health', healthCheckHandler);
   if (swaggerAccess !== 'disabled') {
@@ -97,12 +124,18 @@ export function createApp(options = {}) {
         customSiteTitle: 'DCP API Documentation',
         swaggerOptions: {
           persistAuthorization: true,
+          requestInterceptor: (req) => {
+            req.headers = req.headers || {};
+            req.headers['X-Requested-With'] = 'XMLHttpRequest';
+            return req;
+          },
         },
       })
     );
   }
 
-  app.use('/api/v1', apiRouter);
+  const apiRouter = createApiRouter(rateLimiters);
+  app.use('/api/v1', createCsrfMiddleware(appEnv), apiRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

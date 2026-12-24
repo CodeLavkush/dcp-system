@@ -2,11 +2,12 @@ import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
 import pg from 'pg';
+import { resolveDatabaseUrl } from '../utils/databaseUrl.js';
 
 const globalForPrisma = globalThis;
 
 function createPrismaClient() {
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = resolveDatabaseUrl(process.env);
   const pool = new pg.Pool({
     connectionString,
   });
@@ -32,7 +33,7 @@ export const prisma = instance.client;
 export const pool = instance.pool;
 
 export async function connectDB() {
-  if (!process.env.DATABASE_URL) {
+  if (!resolveDatabaseUrl(process.env)) {
     throw new Error('DATABASE_URL environment variable is not set.');
   }
   await prisma.$connect();

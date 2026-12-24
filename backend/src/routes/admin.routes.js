@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as adminController from '../controllers/admin.controller.js';
 import { authenticate, requireRole } from '../middlewares/auth.middleware.js';
+import { createRateLimiters } from '../middlewares/rateLimit.middleware.js';
 import validate from '../middlewares/validate.middleware.js';
 import { USER_ROLES } from '../utils/constants.js';
 import {
@@ -20,9 +21,14 @@ import {
   workerIdParamSchema,
 } from '../validators/admin.validator.js';
 
-const router = Router();
+export function createAdminRouter(rateLimiters = createRateLimiters()) {
+  const router = Router();
 
-router.use(authenticate, requireRole(USER_ROLES.ADMIN));
+  router.use(
+    authenticate,
+    requireRole(USER_ROLES.ADMIN),
+    rateLimiters.generalApi
+  );
 
 // Dashboard & Complaints
 router.get('/dashboard', adminController.getDashboard);
@@ -108,10 +114,13 @@ router.put(
 // Escalation Configuration
 router.get('/escalation-config', adminController.getEscalationConfig);
 
-router.put(
-  '/escalation-config',
-  validate({ body: updateEscalationConfigSchema }),
-  adminController.upsertEscalationConfig
-);
+  router.put(
+    '/escalation-config',
+    validate({ body: updateEscalationConfigSchema }),
+    adminController.upsertEscalationConfig
+  );
 
-export default router;
+  return router;
+}
+
+export default createAdminRouter();

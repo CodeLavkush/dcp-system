@@ -8,7 +8,9 @@ import {
   WORKER_SAFE_SELECT,
 } from '../models/projections.js';
 import { appendHistoryEvent, updateIssueMetadata } from './issueMetadata.service.js';
-import { WORKFLOW_STATES } from '../utils/constants.js';
+import { revokeUserSessionsBefore } from './tokenBlacklist.service.js';
+import { USER_ROLES, WORKFLOW_STATES } from '../utils/constants.js';
+import logger from '../utils/logger.js';
 
 async function validateAdminWorkerIds(db, adminId, workerIds = []) {
   const uniqueIds = [...new Set(workerIds)];
@@ -92,7 +94,10 @@ export async function createWorker(adminId, payload, deps = {}) {
     throw new ApiError(409, 'A worker with this email already exists');
   }
 
-  const hashedPassword = await hashSecret(payload.password);
+  const hashedPassword = await hashSecret(payload.password, {
+    label: 'Password',
+    minLength: 8,
+  });
 
   const worker = await db.worker.create({
     data: {
@@ -111,6 +116,7 @@ export async function createWorker(adminId, payload, deps = {}) {
 
 export async function updateWorker(adminId, workerId, payload, deps = {}) {
   const db = deps.prisma || prismaClient;
+  const blacklist = deps.tokenBlacklist || { revokeUserSessionsBefore };
 
   const existing = await db.worker.findUnique({
     where: { id: workerId },
@@ -138,9 +144,24 @@ export async function updateWorker(adminId, workerId, payload, deps = {}) {
     ...(payload.email !== undefined ? { email: payload.email.toLowerCase().trim() } : {}),
     ...(payload.role !== undefined ? { role: payload.role } : {}),
     ...(payload.password !== undefined
-      ? { password: await hashSecret(payload.password) }
+      ? {
+          password: await hashSecret(payload.password, {
+            label: 'Password',
+            minLength: 8,
+          }),
+        }
       : {}),
   };
+
+  if (payload.password !== undefined) {
+    // Establish session revocation cutoff BEFORE mutating PostgreSQL so a Redis outage aborts safely before password change commits.
+    await blacklist.revokeUserSessionsBefore(
+      USER_ROLES.WORKER,
+      workerId,
+      Date.now(),
+      { env: deps.env }
+    );
+  }
 
   const updated = await db.worker.update({
     where: { id: workerId },
@@ -148,11 +169,26 @@ export async function updateWorker(adminId, workerId, payload, deps = {}) {
     select: WORKER_SAFE_SELECT,
   });
 
+  if (payload.password !== undefined) {
+    // Advance cutoff past DB commit to close any in-flight login overlap; pre-commit cutoff already guards prior sessions.
+    await blacklist
+      .revokeUserSessionsBefore(USER_ROLES.WORKER, workerId, Date.now(), {
+        env: deps.env,
+      })
+      .catch((err) => {
+        logger.warn('Post-commit worker session cutoff refresh failed', {
+          workerId,
+          error: err?.message,
+        });
+      });
+  }
+
   return formatWorker(updated);
 }
 
 export async function deleteWorker(adminId, workerId, deps = {}) {
   const db = deps.prisma || prismaClient;
+  const blacklist = deps.tokenBlacklist || { revokeUserSessionsBefore };
   const metadata = deps.metadataService || {
     appendHistoryEvent,
     updateIssueMetadata,
@@ -167,6 +203,14 @@ export async function deleteWorker(adminId, workerId, deps = {}) {
   if (existing.admin_id !== adminId) {
     throw new ApiError(403, 'You are not authorized to remove this worker');
   }
+
+  // Establish session revocation cutoff BEFORE irreversible DB deletion so a Redis outage aborts safely before commit.
+  await blacklist.revokeUserSessionsBefore(
+    USER_ROLES.WORKER,
+    workerId,
+    Date.now(),
+    { env: deps.env }
+  );
 
   const impactedIssues = await db.$transaction(async (tx) => {
     const rooms = await tx.room.findMany({
@@ -199,17 +243,35 @@ export async function deleteWorker(adminId, workerId, deps = {}) {
     return openAssignedIssues;
   });
 
+  // Refresh cutoff past DB commit; pre-commit revocation already blocked prior tokens.
+  await blacklist
+    .revokeUserSessionsBefore(USER_ROLES.WORKER, workerId, Date.now(), {
+      env: deps.env,
+    })
+    .catch((err) => {
+      logger.warn('Post-delete worker session cutoff refresh failed', {
+        workerId,
+        error: err?.message,
+      });
+    });
+
   for (const issue of impactedIssues) {
-    await metadata.updateIssueMetadata(issue.id, {
-      workflowState: WORKFLOW_STATES.ROUTED_TO_ADMIN,
-    });
-    await metadata.appendHistoryEvent(issue.id, {
-      type: 'WORKER_REMOVED_ROUTED_TO_ADMIN',
-      actorRole: 'ADMIN',
-      actorId: adminId,
-      message: 'Assigned worker was removed; complaint routed to Admin',
-      details: { removedWorkerId: workerId },
-    });
+    await metadata.updateIssueMetadata(
+      issue.id,
+      { workflowState: WORKFLOW_STATES.ROUTED_TO_ADMIN },
+      { env: deps.env }
+    );
+    await metadata.appendHistoryEvent(
+      issue.id,
+      {
+        type: 'WORKER_REMOVED_ROUTED_TO_ADMIN',
+        actorRole: 'ADMIN',
+        actorId: adminId,
+        message: 'Assigned worker was removed; complaint routed to Admin',
+        details: { removedWorkerId: workerId },
+      },
+      { env: deps.env }
+    );
   }
 
   return { deletedWorkerId: workerId };

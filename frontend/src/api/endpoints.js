@@ -94,4 +94,10 @@ export const uploadApi = {
       })
     );
   },
+  deleteIssueImage: (fileNameOrKey) => {
+    const fileName = String(fileNameOrKey || '').split('/').pop();
+    return unwrap(
+      apiClient.delete(`/uploads/issues/${encodeURIComponent(fileName)}`)
+    );
+  },
 };

@@ -5,9 +5,14 @@ import {
   ROOM_TYPES,
 } from '../utils/constants.js';
 import {
+  int4Schema,
+  nullableInt4Schema,
   optionalBool,
   optionalEnum,
   paginationQueryFields,
+  PG_INT4_MAX,
+  PG_INT4_MIN,
+  strongPasswordSchema,
 } from './auth.validator.js';
 
 export const workerIdParamSchema = z.object({
@@ -45,10 +50,7 @@ export const createWorkerSchema = z.object({
   firstName: z.string().trim().min(1, 'First name is required').max(120),
   lastName: z.string().trim().min(1, 'Last name is required').max(120),
   email: z.string().trim().toLowerCase().email('Valid email is required').max(120),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(120, 'Password cannot exceed 120 characters'),
+  password: strongPasswordSchema('Password', 8),
   role: z.string().trim().min(1).max(120).optional().nullable(),
 });
 
@@ -57,7 +59,7 @@ export const updateWorkerSchema = z
     firstName: z.string().trim().min(1).max(120).optional(),
     lastName: z.string().trim().min(1).max(120).optional(),
     email: z.string().trim().toLowerCase().email().max(120).optional(),
-    password: z.string().min(8).max(120).optional(),
+    password: strongPasswordSchema('Password', 8).optional(),
     role: z.string().trim().min(1).max(120).optional().nullable(),
   })
   .refine((obj) => Object.keys(obj).length > 0, {
@@ -65,18 +67,22 @@ export const updateWorkerSchema = z
   });
 
 export const createRoomSchema = z.object({
-  roomNo: z.coerce.number().int().min(0).optional().nullable(),
+  roomNo: nullableInt4Schema({ min: 0, max: PG_INT4_MAX, fieldName: 'roomNo' }),
   roomType: z.enum(ROOM_TYPES),
-  floorNo: z.coerce.number().int(),
+  floorNo: int4Schema({ min: PG_INT4_MIN, max: PG_INT4_MAX, fieldName: 'floorNo' }),
   buildingType: z.enum(BUILDING_TYPES).optional().nullable(),
   workerIds: z.array(z.string().uuid('Invalid worker UUID')).optional().default([]),
 });
 
 export const updateRoomSchema = z
   .object({
-    roomNo: z.coerce.number().int().min(0).optional().nullable(),
+    roomNo: nullableInt4Schema({ min: 0, max: PG_INT4_MAX, fieldName: 'roomNo' }),
     roomType: z.enum(ROOM_TYPES).optional(),
-    floorNo: z.coerce.number().int().optional(),
+    floorNo: int4Schema({
+      min: PG_INT4_MIN,
+      max: PG_INT4_MAX,
+      fieldName: 'floorNo',
+    }).optional(),
     buildingType: z.enum(BUILDING_TYPES).optional().nullable(),
     workerIds: z.array(z.string().uuid('Invalid worker UUID')).optional(),
   })

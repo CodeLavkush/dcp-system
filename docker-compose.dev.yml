@@ -1,0 +1,48 @@
+services:
+  postgres:
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+
+  redis:
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    ports:
+      - '127.0.0.1:${REDIS_PORT:-6379}:6379'
+
+  db-init:
+    environment:
+      NODE_ENV: development
+      APP_URL: ${APP_URL:-http://localhost:5173}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5000}
+      SEED_ON_EMPTY: ${SEED_ON_EMPTY:-true}
+      SEED_ADMIN_SECRET: ${SEED_ADMIN_SECRET:-DCP-Admin-Dev-2026!}
+      SEED_WORKER_PASSWORD: ${SEED_WORKER_PASSWORD:-WorkerPass123!}
+      SEED_STUDENT_PASSWORD: ${SEED_STUDENT_PASSWORD:-StudentPass123!}
+      SEED_MIDDLE_EMAIL: ${SEED_MIDDLE_EMAIL:-hod@example.com}
+      SEED_TOP_EMAIL: ${SEED_TOP_EMAIL:-principal@example.com}
+      SEED_ISSUE_DURATION: ${SEED_ISSUE_DURATION:-86400}
+
+  backend:
+    environment:
+      NODE_ENV: development
+      TRUST_PROXY: ${TRUST_PROXY:-loopback,uniquelocal}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      APP_URL: ${APP_URL:-http://localhost:5173}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5000}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+    ports:
+      - '127.0.0.1:${BACKEND_PORT:-5000}:5000'
+
+  worker:
+    environment:
+      NODE_ENV: development
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      APP_URL: ${APP_URL:-http://localhost:5173}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5000}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}

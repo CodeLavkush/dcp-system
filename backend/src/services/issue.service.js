@@ -21,11 +21,17 @@ import {
 } from '../models/projections.js';
 import {
   appendHistoryEvent,
+  bindUploadToIssue,
+  cleanupRolledBackIssueMetadata,
   getIssueHistory,
   getIssueMetadata,
   getManyIssueMetadata,
+  getUploadMetadata,
+  recordUploadMetadata,
+  unbindUploadFromIssue,
   updateIssueMetadata,
 } from './issueMetadata.service.js';
+import { buildCanonicalIssueImageUrl } from './storage.service.js';
 import {
   cancelEscalationJobs,
   enqueueEmailJob,
@@ -37,14 +43,21 @@ const ISSUE_NEWEST_ORDER = Object.freeze([
   { id: 'desc' },
 ]);
 
+const MAX_OPEN_ISSUE_SCAN = 1000;
+
 function getIssueDependencies(deps = {}) {
   return {
     db: deps.prisma || prismaClient,
     metadata: deps.metadataService || {
       appendHistoryEvent,
+      bindUploadToIssue,
+      cleanupRolledBackIssueMetadata,
       getIssueHistory,
       getIssueMetadata,
       getManyIssueMetadata,
+      getUploadMetadata,
+      recordUploadMetadata,
+      unbindUploadFromIssue,
       updateIssueMetadata,
     },
     queues: deps.queueService || {
@@ -68,39 +81,80 @@ function buildRoomLabel(room) {
   return parts.join(' ');
 }
 
-function validateComplaintImageInput(payload) {
-  const safeKeyRegex = /^issues\/[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|gif)$/;
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  if (payload.imageKey && !safeKeyRegex.test(payload.imageKey)) {
-    throw new ApiError(400, 'Invalid complaint image key');
+function validateComplaintImageInput(payload, appEnv = env) {
+  const safeKeyRegex = /^issues\/([a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|gif))$/;
+  let keyFromKeyField = null;
+  let keyFromUrlField = null;
+
+  if (payload.imageKey) {
+    if (!safeKeyRegex.test(payload.imageKey)) {
+      throw new ApiError(400, 'Invalid complaint image key');
+    }
+    keyFromKeyField = payload.imageKey;
   }
 
   if (payload.imageUrl) {
-    const appPrefix = `${env.APP_URL.replace(/\/+$/, '')}/api/v1/uploads/issues/`;
-    const relativePrefix = '/api/v1/uploads/issues/';
-    const allowedPrefixes = [appPrefix, relativePrefix];
+    const filePattern = '([a-zA-Z0-9-]+\\.(?:jpg|jpeg|png|webp|gif))';
+    const extractors = [];
+    const candidateAppUrls = new Set(
+      [appEnv?.APP_URL, env.APP_URL]
+        .filter(Boolean)
+        .map((val) => String(val).replace(/\/+$/, ''))
+    );
 
-    if (env.HAS_R2_CONFIG) {
-      const r2Base = env.R2_PUBLIC_URL
-        ? env.R2_PUBLIC_URL.replace(/\/+$/, '')
-        : `${env.R2_ENDPOINT.replace(/\/+$/, '')}/${env.R2_BUCKET_NAME}`;
-      allowedPrefixes.push(`${r2Base}/issues/`);
+    for (const base of candidateAppUrls) {
+      extractors.push(
+        new RegExp(`^${escapeRegExp(base)}/api/v1/uploads/issues/${filePattern}$`)
+      );
+    }
+    extractors.push(new RegExp(`^/api/v1/uploads/issues/${filePattern}$`));
+
+    let matchedFile = null;
+    for (const extractor of extractors) {
+      const match = extractor.exec(payload.imageUrl);
+      if (match) {
+        matchedFile = match[1];
+        break;
+      }
     }
 
-    const matchesAllowedPrefix = allowedPrefixes.some((prefix) =>
-      payload.imageUrl.startsWith(prefix)
-    );
-    if (!matchesAllowedPrefix) {
+    if (!matchedFile) {
       throw new ApiError(400, 'Invalid complaint image URL');
     }
+    keyFromUrlField = `issues/${matchedFile}`;
   }
+
+  if (
+    keyFromKeyField &&
+    keyFromUrlField &&
+    keyFromKeyField !== keyFromUrlField
+  ) {
+    throw new ApiError(
+      400,
+      'Complaint imageKey and imageUrl do not refer to the same upload'
+    );
+  }
+
+  return keyFromKeyField || keyFromUrlField || null;
 }
 
-async function enrichIssues(issues, metadataSvc, viewerRole = USER_ROLES.ADMIN) {
+async function enrichIssues(
+  issues,
+  metadataSvc,
+  viewerRole = USER_ROLES.ADMIN,
+  appEnv = env
+) {
   const ids = issues.map((issue) => issue.id);
-  const metaMap = await metadataSvc.getManyIssueMetadata(ids);
+  const metaMap = await metadataSvc.getManyIssueMetadata(ids, { env: appEnv });
   return issues.map((issue) =>
-    formatIssue(issue, metaMap.get(issue.id) || null, { viewerRole })
+    formatIssue(issue, metaMap.get(issue.id) || null, {
+      viewerRole,
+      env: appEnv,
+    })
   );
 }
 
@@ -120,8 +174,15 @@ function buildIssueTimer(durationSeconds, startedAtDate = new Date()) {
   };
 }
 
-async function assertIssueNotEscalatedForActor(issue, metadataSvc, actorRole) {
-  const currentMeta = await metadataSvc.getIssueMetadata(issue.id);
+async function assertIssueNotEscalatedForActor(
+  issue,
+  metadataSvc,
+  actorRole,
+  appEnv = env
+) {
+  const currentMeta = await metadataSvc.getIssueMetadata(issue.id, {
+    env: appEnv,
+  });
   if (isIssueEscalatedForRole(issue, currentMeta, actorRole)) {
     throw new ApiError(
       400,
@@ -216,7 +277,7 @@ async function softDeleteIssueForActor(
 
 async function resolveIssueInternal(
   { issue, actorRole, actorId, resolutionNote },
-  { db, metadata, queues }
+  { db, metadata, queues, env: appEnv = env }
 ) {
   if (issue.status !== 'REVIEW') {
     throw new ApiError(
@@ -225,7 +286,7 @@ async function resolveIssueInternal(
     );
   }
 
-  await assertIssueNotEscalatedForActor(issue, metadata, actorRole);
+  await assertIssueNotEscalatedForActor(issue, metadata, actorRole, appEnv);
 
   const updated = await db.$transaction(async (tx) => {
     const where = {
@@ -266,32 +327,43 @@ async function resolveIssueInternal(
 
   await queues.cancelEscalationJobs(issue.id);
 
-  const currentMeta = await metadata.getIssueMetadata(issue.id);
+  const currentMeta = await metadata.getIssueMetadata(issue.id, { env: appEnv });
   const stoppedAt = new Date().toISOString();
-  const nextMeta = await metadata.updateIssueMetadata(issue.id, {
-    workflowState: WORKFLOW_STATES.RESOLVED,
-    resolutionNote: resolutionNote || null,
-    ...(currentMeta?.timer
-      ? {
-          timer: {
-            ...currentMeta.timer,
-            stoppedAt: currentMeta.timer.stoppedAt || stoppedAt,
-          },
-        }
-      : {}),
-  });
-
-  await metadata.appendHistoryEvent(issue.id, {
-    type: 'RESOLVED',
-    actorRole,
-    actorId,
-    message: `Complaint marked as resolved by ${actorRole.toLowerCase()}`,
-    details: {
-      ...(resolutionNote ? { resolutionNote } : {}),
+  const nextMeta = await metadata.updateIssueMetadata(
+    issue.id,
+    {
+      workflowState: WORKFLOW_STATES.RESOLVED,
+      resolutionNote: resolutionNote || null,
+      ...(currentMeta?.timer
+        ? {
+            timer: {
+              ...currentMeta.timer,
+              stoppedAt: currentMeta.timer.stoppedAt || stoppedAt,
+            },
+          }
+        : {}),
     },
-  });
+    { env: appEnv }
+  );
 
-  return formatIssue(updated, nextMeta, { viewerRole: actorRole });
+  await metadata.appendHistoryEvent(
+    issue.id,
+    {
+      type: 'RESOLVED',
+      actorRole,
+      actorId,
+      message: `Complaint marked as resolved by ${actorRole.toLowerCase()}`,
+      details: {
+        ...(resolutionNote ? { resolutionNote } : {}),
+      },
+    },
+    { env: appEnv }
+  );
+
+  return formatIssue(updated, nextMeta, {
+    viewerRole: actorRole,
+    env: appEnv,
+  });
 }
 
 // ============================================================================
@@ -373,8 +445,45 @@ export async function getRoomWorkers(roomId, optionsOrDeps = {}, deps = {}) {
 
 export async function createStudentIssue(studentId, payload, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
 
-  validateComplaintImageInput(payload);
+  const effectiveObjectKey = validateComplaintImageInput(payload, appEnv);
+
+  if (effectiveObjectKey) {
+    const uploadRecord = await metadata.getUploadMetadata(effectiveObjectKey, {
+      env: appEnv,
+    });
+    if (!uploadRecord || uploadRecord.deleting || uploadRecord.pending) {
+      throw new ApiError(
+        400,
+        'Referenced complaint image upload does not exist or could not be verified'
+      );
+    }
+    if (
+      uploadRecord.uploadedById !== studentId ||
+      uploadRecord.uploadedByRole !== USER_ROLES.STUDENT
+    ) {
+      throw new ApiError(
+        403,
+        'You are not authorized to attach an image uploaded by another user'
+      );
+    }
+    if (uploadRecord.issueId) {
+      throw new ApiError(
+        409,
+        'This uploaded image is already attached to another complaint'
+      );
+    }
+    if (
+      typeof uploadRecord.expiresAtMs === 'number' &&
+      uploadRecord.expiresAtMs <= Date.now()
+    ) {
+      throw new ApiError(
+        400,
+        'Uploaded complaint image has expired; please upload the image again'
+      );
+    }
+  }
 
   const room = await db.room.findUnique({
     where: { id: payload.roomId },
@@ -452,43 +561,134 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
     });
   });
 
-  const imageMeta =
-    payload.imageUrl || payload.imageKey
-      ? {
-          url: payload.imageUrl || null,
-          objectKey: payload.imageKey || null,
-        }
-      : null;
-
-  const initialWorkflowState = selectedWorker
-    ? WORKFLOW_STATES.ASSIGNED_TO_WORKER
-    : WORKFLOW_STATES.ROUTED_TO_ADMIN;
-
+  let boundUpload = null;
   const escalationDuration = room.admin?.escalation_config?.issue_duration
     ? Number(room.admin.escalation_config.issue_duration)
     : null;
   const timerMeta = buildIssueTimer(escalationDuration);
+  let escalationSchedule = { scheduled: false, reason: 'NOT_CONFIGURED' };
 
-  await metadata.updateIssueMetadata(createdIssue.id, {
-    workflowState: initialWorkflowState,
-    image: imageMeta,
-    timer: timerMeta,
-  });
+  try {
+    if (effectiveObjectKey) {
+      const canonicalImageUrl = buildCanonicalIssueImageUrl(
+        effectiveObjectKey,
+        appEnv
+      );
+      const bindResult = await metadata.bindUploadToIssue(effectiveObjectKey, {
+        issueId: createdIssue.id,
+        actorId: studentId,
+        actorRole: USER_ROLES.STUDENT,
+        url: canonicalImageUrl,
+        env: appEnv,
+      });
+      if (bindResult.status !== 'OK') {
+        if (bindResult.status === 'FORBIDDEN') {
+          throw new ApiError(
+            403,
+            'You are not authorized to attach an image uploaded by another user'
+          );
+        }
+        if (bindResult.status === 'CONFLICT') {
+          throw new ApiError(
+            409,
+            'This uploaded image is already attached to another complaint'
+          );
+        }
+        if (bindResult.status === 'EXPIRED') {
+          throw new ApiError(
+            400,
+            'Uploaded complaint image has expired; please upload the image again'
+          );
+        }
+        throw new ApiError(
+          400,
+          'Referenced complaint image upload does not exist or could not be verified'
+        );
+      }
+      boundUpload = bindResult.record;
+    }
 
-  await metadata.appendHistoryEvent(createdIssue.id, {
-    type: 'CREATED',
-    actorRole: USER_ROLES.STUDENT,
-    actorId: studentId,
-    message: selectedWorker
-      ? `Complaint submitted and assigned to worker ${selectedWorker.first_name} ${selectedWorker.last_name}`
-      : 'Complaint submitted with no available worker; routed directly to Admin',
-    details: {
-      roomId: room.id,
-      workerId: selectedWorker?.id ?? null,
-      routedTo: selectedWorker ? 'WORKER' : 'ADMIN',
-      hasImage: Boolean(imageMeta),
-    },
-  });
+    const imageMeta = boundUpload
+      ? {
+          objectKey: boundUpload.objectKey,
+          url: buildCanonicalIssueImageUrl(boundUpload.objectKey, appEnv),
+          mimeType: boundUpload.mimeType ?? null,
+          size: boundUpload.size ?? null,
+          storageProvider: boundUpload.storageProvider ?? null,
+        }
+      : null;
+
+    const initialWorkflowState = selectedWorker
+      ? WORKFLOW_STATES.ASSIGNED_TO_WORKER
+      : WORKFLOW_STATES.ROUTED_TO_ADMIN;
+
+    await metadata.updateIssueMetadata(
+      createdIssue.id,
+      {
+        workflowState: initialWorkflowState,
+        image: imageMeta,
+        timer: timerMeta,
+      },
+      { env: appEnv }
+    );
+
+    await metadata.appendHistoryEvent(
+      createdIssue.id,
+      {
+        type: 'CREATED',
+        actorRole: USER_ROLES.STUDENT,
+        actorId: studentId,
+        message: selectedWorker
+          ? `Complaint submitted and assigned to worker ${selectedWorker.first_name} ${selectedWorker.last_name}`
+          : 'Complaint submitted with no available worker; routed directly to Admin',
+        details: {
+          roomId: room.id,
+          workerId: selectedWorker?.id ?? null,
+          routedTo: selectedWorker ? 'WORKER' : 'ADMIN',
+          hasImage: Boolean(imageMeta),
+        },
+      },
+      { env: appEnv }
+    );
+
+    if (escalationDuration && escalationDuration > 0) {
+      escalationSchedule = await queues.scheduleEscalationJobs(
+        createdIssue.id,
+        room.admin_id,
+        escalationDuration
+      );
+      if (appEnv?.NODE_ENV === 'production' && !escalationSchedule?.scheduled) {
+        throw new ApiError(
+          503,
+          'Escalation scheduling service temporarily unavailable'
+        );
+      }
+    }
+  } catch (err) {
+    if (escalationDuration && escalationDuration > 0 && queues.cancelEscalationJobs) {
+      await queues.cancelEscalationJobs(createdIssue.id).catch(() => {});
+    }
+    if (typeof metadata.cleanupRolledBackIssueMetadata === 'function') {
+      await metadata
+        .cleanupRolledBackIssueMetadata(
+          createdIssue.id,
+          boundUpload?.objectKey || effectiveObjectKey
+        )
+        .catch(() => {});
+    }
+    if (boundUpload?.objectKey && typeof metadata.unbindUploadFromIssue === 'function') {
+      await metadata
+        .unbindUploadFromIssue(boundUpload.objectKey, {
+          issueId: createdIssue.id,
+          env: appEnv,
+        })
+        .catch(() => {});
+    }
+    if (typeof db.issue?.delete === 'function') {
+      await db.issue.delete({ where: { id: createdIssue.id } }).catch(() => {});
+    }
+    throw err;
+  }
 
   const roomLabel = buildRoomLabel(room);
   const studentName = `${student.first_name} ${student.last_name}`.trim();
@@ -518,18 +718,10 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
     });
   }
 
-  let escalationSchedule = { scheduled: false, reason: 'NOT_CONFIGURED' };
-  if (escalationDuration && escalationDuration > 0) {
-    escalationSchedule = await queues.scheduleEscalationJobs(
-      createdIssue.id,
-      room.admin_id,
-      escalationDuration
-    );
-  }
-
-  const meta = await metadata.getIssueMetadata(createdIssue.id);
+  const meta = await metadata.getIssueMetadata(createdIssue.id, { env: appEnv });
   const formatted = formatIssue(createdIssue, meta, {
     viewerRole: USER_ROLES.STUDENT,
+    env: appEnv,
   });
 
   return {
@@ -542,6 +734,7 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
 
 export async function getStudentDashboard(studentId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
 
   const baseWhere = { student_id: studentId, student_deleted_at: null };
 
@@ -560,6 +753,7 @@ export async function getStudentDashboard(studentId, deps = {}) {
     db.issue.findMany({
       where: { ...baseWhere, status: 'REVIEW' },
       orderBy: ISSUE_NEWEST_ORDER,
+      take: MAX_OPEN_ISSUE_SCAN,
       include: {
         room: true,
         worker: { select: WORKER_PUBLIC_SELECT },
@@ -581,7 +775,8 @@ export async function getStudentDashboard(studentId, deps = {}) {
 
   const combinedIssues = [...openReviewIssues, ...recentClosedIssues];
   const metaMap = await metadata.getManyIssueMetadata(
-    combinedIssues.map((issue) => issue.id)
+    combinedIssues.map((issue) => issue.id),
+    { env: appEnv }
   );
 
   let assignedToWorker = 0;
@@ -613,7 +808,10 @@ export async function getStudentDashboard(studentId, deps = {}) {
         ? createdMs
         : -1;
     return {
-      formatted: formatIssue(issue, meta, { viewerRole: USER_ROLES.STUDENT }),
+      formatted: formatIssue(issue, meta, {
+        viewerRole: USER_ROLES.STUDENT,
+        env: appEnv,
+      }),
       sortMs,
       createdMs: Number.isFinite(createdMs) ? createdMs : -1,
       fallbackOrder: idx,
@@ -656,6 +854,7 @@ export async function getStudentDashboard(studentId, deps = {}) {
 
 export async function listStudentIssues(studentId, query = {}, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const { page, limit, skip } = parsePagination(query);
 
   const where = {
@@ -679,13 +878,14 @@ export async function listStudentIssues(studentId, query = {}, deps = {}) {
   ]);
 
   return {
-    items: await enrichIssues(issues, metadata, USER_ROLES.STUDENT),
+    items: await enrichIssues(issues, metadata, USER_ROLES.STUDENT, appEnv),
     pagination: buildPaginationMeta(total, page, limit),
   };
 }
 
 export async function getStudentIssueById(studentId, issueId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
 
   const issue = await db.issue.findUnique({
     where: { id: issueId },
@@ -707,20 +907,21 @@ export async function getStudentIssueById(studentId, issueId, deps = {}) {
   }
 
   const [meta, history] = await Promise.all([
-    metadata.getIssueMetadata(issueId),
-    metadata.getIssueHistory(issueId),
+    metadata.getIssueMetadata(issueId, { env: appEnv }),
+    metadata.getIssueHistory(issueId, { env: appEnv }),
   ]);
 
   const rawHistory = history.length > 0 ? history : buildFallbackHistory(issue);
 
   return {
-    ...formatIssue(issue, meta, { viewerRole: USER_ROLES.STUDENT }),
+    ...formatIssue(issue, meta, { viewerRole: USER_ROLES.STUDENT, env: appEnv }),
     history: formatHistoryForRole(rawHistory, USER_ROLES.STUDENT),
   };
 }
 
 export async function getStudentIssueHistory(studentId, issueId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
 
   const issue = await db.issue.findUnique({
     where: { id: issueId },
@@ -744,7 +945,7 @@ export async function getStudentIssueHistory(studentId, issueId, deps = {}) {
     throw new ApiError(404, 'Complaint not found');
   }
 
-  const history = await metadata.getIssueHistory(issueId);
+  const history = await metadata.getIssueHistory(issueId, { env: appEnv });
   const rawHistory = history.length > 0 ? history : buildFallbackHistory(issue);
   return {
     issueId,
@@ -806,6 +1007,7 @@ function buildFallbackHistory(issue) {
 
 export async function getWorkerDashboard(workerId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
 
   const worker = await db.worker.findUnique({
     where: { id: workerId },
@@ -836,6 +1038,7 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     db.issue.findMany({
       where: { ...baseWhere, status: 'REVIEW' },
       orderBy: ISSUE_NEWEST_ORDER,
+      take: MAX_OPEN_ISSUE_SCAN,
       include: {
         room: true,
         student: { select: STUDENT_WORKER_VIEW_SELECT },
@@ -854,7 +1057,8 @@ export async function getWorkerDashboard(workerId, deps = {}) {
   ]);
 
   const metaMap = await metadata.getManyIssueMetadata(
-    openAssignedIssues.map((issue) => issue.id)
+    openAssignedIssues.map((issue) => issue.id),
+    { env: appEnv }
   );
 
   let withinDeadline = 0;
@@ -864,7 +1068,10 @@ export async function getWorkerDashboard(workerId, deps = {}) {
 
   const urgentCandidates = openAssignedIssues.map((issue, idx) => {
     const meta = metaMap.get(issue.id) || null;
-    const formatted = formatIssue(issue, meta, { viewerRole: USER_ROLES.WORKER });
+    const formatted = formatIssue(issue, meta, {
+      viewerRole: USER_ROLES.WORKER,
+      env: appEnv,
+    });
     const timer = formatted.timer;
 
     const rawEscalation = meta?.escalation || {};
@@ -932,6 +1139,7 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     .map((issue) =>
       formatIssue(issue, metaMap.get(issue.id) || null, {
         viewerRole: USER_ROLES.WORKER,
+        env: appEnv,
       })
     );
 
@@ -966,6 +1174,7 @@ export async function getWorkerDashboard(workerId, deps = {}) {
 
 export async function listWorkerIssues(workerId, query = {}, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const { page, limit, skip } = parsePagination(query);
 
   const where = {
@@ -989,7 +1198,7 @@ export async function listWorkerIssues(workerId, query = {}, deps = {}) {
   ]);
 
   return {
-    items: await enrichIssues(issues, metadata, USER_ROLES.WORKER),
+    items: await enrichIssues(issues, metadata, USER_ROLES.WORKER, appEnv),
     pagination: buildPaginationMeta(total, page, limit),
   };
 }
@@ -1023,23 +1232,25 @@ async function getWorkerOwnedIssue(
 
 export async function getWorkerIssueById(workerId, issueId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getWorkerOwnedIssue(db, workerId, issueId);
 
   const [meta, history] = await Promise.all([
-    metadata.getIssueMetadata(issueId),
-    metadata.getIssueHistory(issueId),
+    metadata.getIssueMetadata(issueId, { env: appEnv }),
+    metadata.getIssueHistory(issueId, { env: appEnv }),
   ]);
 
   const rawHistory = history.length > 0 ? history : buildFallbackHistory(issue);
 
   return {
-    ...formatIssue(issue, meta, { viewerRole: USER_ROLES.WORKER }),
+    ...formatIssue(issue, meta, { viewerRole: USER_ROLES.WORKER, env: appEnv }),
     history: formatHistoryForRole(rawHistory, USER_ROLES.WORKER),
   };
 }
 
 export async function acceptWorkerIssue(workerId, issueId, payload = {}, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getWorkerOwnedIssue(db, workerId, issueId);
 
   if (issue.status !== 'REVIEW') {
@@ -1049,28 +1260,45 @@ export async function acceptWorkerIssue(workerId, issueId, payload = {}, deps = 
     );
   }
 
-  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.WORKER);
+  await assertIssueNotEscalatedForActor(
+    issue,
+    metadata,
+    USER_ROLES.WORKER,
+    appEnv
+  );
 
-  const nextMeta = await metadata.updateIssueMetadata(issue.id, {
-    workflowState: WORKFLOW_STATES.ACCEPTED,
-    ...(payload.note ? { progressNote: payload.note } : {}),
-  });
-
-  await metadata.appendHistoryEvent(issue.id, {
-    type: 'ACCEPTED',
-    actorRole: USER_ROLES.WORKER,
-    actorId: workerId,
-    message: 'Worker accepted the assigned complaint',
-    details: {
-      ...(payload.note ? { note: payload.note } : {}),
+  const nextMeta = await metadata.updateIssueMetadata(
+    issue.id,
+    {
+      workflowState: WORKFLOW_STATES.ACCEPTED,
+      ...(payload.note ? { progressNote: payload.note } : {}),
     },
-  });
+    { env: appEnv }
+  );
 
-  return formatIssue(issue, nextMeta, { viewerRole: USER_ROLES.WORKER });
+  await metadata.appendHistoryEvent(
+    issue.id,
+    {
+      type: 'ACCEPTED',
+      actorRole: USER_ROLES.WORKER,
+      actorId: workerId,
+      message: 'Worker accepted the assigned complaint',
+      details: {
+        ...(payload.note ? { note: payload.note } : {}),
+      },
+    },
+    { env: appEnv }
+  );
+
+  return formatIssue(issue, nextMeta, {
+    viewerRole: USER_ROLES.WORKER,
+    env: appEnv,
+  });
 }
 
 export async function rejectWorkerIssue(workerId, issueId, payload, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getWorkerOwnedIssue(db, workerId, issueId);
 
   if (issue.status !== 'REVIEW') {
@@ -1080,7 +1308,12 @@ export async function rejectWorkerIssue(workerId, issueId, payload, deps = {}) {
     );
   }
 
-  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.WORKER);
+  await assertIssueNotEscalatedForActor(
+    issue,
+    metadata,
+    USER_ROLES.WORKER,
+    appEnv
+  );
 
   const workerName = issue.worker
     ? `${issue.worker.first_name} ${issue.worker.last_name}`.trim()
@@ -1117,23 +1350,31 @@ export async function rejectWorkerIssue(workerId, issueId, payload, deps = {}) {
     });
   });
 
-  const nextMeta = await metadata.updateIssueMetadata(issue.id, {
-    workflowState: WORKFLOW_STATES.ROUTED_TO_ADMIN,
-    rejectionReason: payload.reason,
-    rejectedByWorkerId: workerId,
-  });
-
-  await metadata.appendHistoryEvent(issue.id, {
-    type: 'WORKER_REJECTED',
-    actorRole: USER_ROLES.WORKER,
-    actorId: workerId,
-    message: `Worker ${workerName} rejected assignment and routed complaint to Admin`,
-    details: {
-      workerId,
-      workerName,
-      reason: payload.reason,
+  const nextMeta = await metadata.updateIssueMetadata(
+    issue.id,
+    {
+      workflowState: WORKFLOW_STATES.ROUTED_TO_ADMIN,
+      rejectionReason: payload.reason,
+      rejectedByWorkerId: workerId,
     },
-  });
+    { env: appEnv }
+  );
+
+  await metadata.appendHistoryEvent(
+    issue.id,
+    {
+      type: 'WORKER_REJECTED',
+      actorRole: USER_ROLES.WORKER,
+      actorId: workerId,
+      message: `Worker ${workerName} rejected assignment and routed complaint to Admin`,
+      details: {
+        workerId,
+        workerName,
+        reason: payload.reason,
+      },
+    },
+    { env: appEnv }
+  );
 
   const escalationConfig = await db.escalation_config.findUnique({
     where: { admin_id: updated.room.admin_id },
@@ -1152,7 +1393,10 @@ export async function rejectWorkerIssue(workerId, issueId, payload, deps = {}) {
     durationSeconds: nextMeta?.timer?.durationSeconds ?? null,
   });
 
-  return formatIssue(updated, nextMeta, { viewerRole: USER_ROLES.WORKER });
+  return formatIssue(updated, nextMeta, {
+    viewerRole: USER_ROLES.WORKER,
+    env: appEnv,
+  });
 }
 
 export async function updateWorkerIssueStatus(
@@ -1162,6 +1406,7 @@ export async function updateWorkerIssueStatus(
   deps = {}
 ) {
   const { db, metadata, queues } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getWorkerOwnedIssue(db, workerId, issueId);
 
   if (payload.status === 'RESOLVED') {
@@ -1172,7 +1417,7 @@ export async function updateWorkerIssueStatus(
         actorId: workerId,
         resolutionNote: payload.note,
       },
-      { db, metadata, queues }
+      { db, metadata, queues, env: appEnv }
     );
   }
 
@@ -1183,29 +1428,46 @@ export async function updateWorkerIssueStatus(
     );
   }
 
-  await assertIssueNotEscalatedForActor(issue, metadata, USER_ROLES.WORKER);
+  await assertIssueNotEscalatedForActor(
+    issue,
+    metadata,
+    USER_ROLES.WORKER,
+    appEnv
+  );
 
-  const nextMeta = await metadata.updateIssueMetadata(issue.id, {
-    workflowState: payload.status,
-    ...(payload.note ? { progressNote: payload.note } : {}),
-  });
-
-  await metadata.appendHistoryEvent(issue.id, {
-    type: 'PROGRESS_UPDATED',
-    actorRole: USER_ROLES.WORKER,
-    actorId: workerId,
-    message: `Worker updated complaint workflow state to ${payload.status}`,
-    details: {
+  const nextMeta = await metadata.updateIssueMetadata(
+    issue.id,
+    {
       workflowState: payload.status,
-      ...(payload.note ? { note: payload.note } : {}),
+      ...(payload.note ? { progressNote: payload.note } : {}),
     },
-  });
+    { env: appEnv }
+  );
 
-  return formatIssue(issue, nextMeta, { viewerRole: USER_ROLES.WORKER });
+  await metadata.appendHistoryEvent(
+    issue.id,
+    {
+      type: 'PROGRESS_UPDATED',
+      actorRole: USER_ROLES.WORKER,
+      actorId: workerId,
+      message: `Worker updated complaint workflow state to ${payload.status}`,
+      details: {
+        workflowState: payload.status,
+        ...(payload.note ? { note: payload.note } : {}),
+      },
+    },
+    { env: appEnv }
+  );
+
+  return formatIssue(issue, nextMeta, {
+    viewerRole: USER_ROLES.WORKER,
+    env: appEnv,
+  });
 }
 
 export async function resolveWorkerIssue(workerId, issueId, payload = {}, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getWorkerOwnedIssue(db, workerId, issueId);
 
   return resolveIssueInternal(
@@ -1215,7 +1477,7 @@ export async function resolveWorkerIssue(workerId, issueId, payload = {}, deps =
       actorId: workerId,
       resolutionNote: payload.resolutionNote,
     },
-    { db, metadata, queues }
+    { db, metadata, queues, env: appEnv }
   );
 }
 
@@ -1242,6 +1504,7 @@ export async function deleteWorkerIssue(workerId, issueId, deps = {}) {
 
 export async function getAdminDashboard(adminId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
 
   const issueScope = { room: { admin_id: adminId }, admin_deleted_at: null };
 
@@ -1269,6 +1532,7 @@ export async function getAdminDashboard(adminId, deps = {}) {
     db.issue.findMany({
       where: { ...issueScope, status: 'REVIEW' },
       orderBy: ISSUE_NEWEST_ORDER,
+      take: MAX_OPEN_ISSUE_SCAN,
       include: {
         room: true,
         worker: { select: WORKER_SAFE_SELECT },
@@ -1277,7 +1541,12 @@ export async function getAdminDashboard(adminId, deps = {}) {
     }),
   ]);
 
-  const enrichedOpen = await enrichIssues(openIssues, metadata);
+  const enrichedOpen = await enrichIssues(
+    openIssues,
+    metadata,
+    USER_ROLES.ADMIN,
+    appEnv
+  );
   const escalatedOpenIssues = enrichedOpen.filter(
     (item) => item.escalation.middleSent || item.escalation.topSent
   );
@@ -1305,6 +1574,7 @@ export async function getAdminDashboard(adminId, deps = {}) {
 
 export async function listAdminIssues(adminId, query = {}, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const { page, limit, skip } = parsePagination(query);
 
   const where = {
@@ -1320,13 +1590,19 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
     const allMatching = await db.issue.findMany({
       where,
       orderBy: ISSUE_NEWEST_ORDER,
+      take: MAX_OPEN_ISSUE_SCAN,
       include: {
         room: true,
         worker: { select: WORKER_SAFE_SELECT },
         student: { select: STUDENT_SAFE_SELECT },
       },
     });
-    const enriched = await enrichIssues(allMatching, metadata);
+    const enriched = await enrichIssues(
+      allMatching,
+      metadata,
+      USER_ROLES.ADMIN,
+      appEnv
+    );
     const escalated = enriched.filter(
       (item) => item.escalation.middleSent || item.escalation.topSent
     );
@@ -1352,7 +1628,7 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
   ]);
 
   return {
-    items: await enrichIssues(issues, metadata),
+    items: await enrichIssues(issues, metadata, USER_ROLES.ADMIN, appEnv),
     pagination: buildPaginationMeta(total, page, limit),
   };
 }
@@ -1386,21 +1662,23 @@ async function getAdminOwnedIssue(
 
 export async function getAdminIssueById(adminId, issueId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getAdminOwnedIssue(db, adminId, issueId);
 
   const [meta, history] = await Promise.all([
-    metadata.getIssueMetadata(issueId),
-    metadata.getIssueHistory(issueId),
+    metadata.getIssueMetadata(issueId, { env: appEnv }),
+    metadata.getIssueHistory(issueId, { env: appEnv }),
   ]);
 
   return {
-    ...formatIssue(issue, meta),
+    ...formatIssue(issue, meta, { viewerRole: USER_ROLES.ADMIN, env: appEnv }),
     history: history.length > 0 ? history : buildFallbackHistory(issue),
   };
 }
 
 export async function resolveAdminIssue(adminId, issueId, payload = {}, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getAdminOwnedIssue(db, adminId, issueId);
 
   return resolveIssueInternal(
@@ -1410,12 +1688,13 @@ export async function resolveAdminIssue(adminId, issueId, payload = {}, deps = {
       actorId: adminId,
       resolutionNote: payload.resolutionNote,
     },
-    { db, metadata, queues }
+    { db, metadata, queues, env: appEnv }
   );
 }
 
 export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
+  const appEnv = deps.env || env;
   const issue = await getAdminOwnedIssue(db, adminId, issueId);
 
   if (issue.status !== 'REVIEW') {
@@ -1449,32 +1728,43 @@ export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
 
   await queues.cancelEscalationJobs(issue.id);
 
-  const currentMeta = await metadata.getIssueMetadata(issue.id);
+  const currentMeta = await metadata.getIssueMetadata(issue.id, { env: appEnv });
   const stoppedAt = new Date().toISOString();
-  const nextMeta = await metadata.updateIssueMetadata(issue.id, {
-    workflowState: WORKFLOW_STATES.REJECTED,
-    adminRejectionReason: payload.reason,
-    ...(currentMeta?.timer
-      ? {
-          timer: {
-            ...currentMeta.timer,
-            stoppedAt: currentMeta.timer.stoppedAt || stoppedAt,
-          },
-        }
-      : {}),
-  });
-
-  await metadata.appendHistoryEvent(issue.id, {
-    type: 'ADMIN_REJECTED',
-    actorRole: USER_ROLES.ADMIN,
-    actorId: adminId,
-    message: 'Admin closed/rejected complaint',
-    details: {
-      reason: payload.reason,
+  const nextMeta = await metadata.updateIssueMetadata(
+    issue.id,
+    {
+      workflowState: WORKFLOW_STATES.REJECTED,
+      adminRejectionReason: payload.reason,
+      ...(currentMeta?.timer
+        ? {
+            timer: {
+              ...currentMeta.timer,
+              stoppedAt: currentMeta.timer.stoppedAt || stoppedAt,
+            },
+          }
+        : {}),
     },
-  });
+    { env: appEnv }
+  );
 
-  return formatIssue(updated, nextMeta, { viewerRole: USER_ROLES.ADMIN });
+  await metadata.appendHistoryEvent(
+    issue.id,
+    {
+      type: 'ADMIN_REJECTED',
+      actorRole: USER_ROLES.ADMIN,
+      actorId: adminId,
+      message: 'Admin closed/rejected complaint',
+      details: {
+        reason: payload.reason,
+      },
+    },
+    { env: appEnv }
+  );
+
+  return formatIssue(updated, nextMeta, {
+    viewerRole: USER_ROLES.ADMIN,
+    env: appEnv,
+  });
 }
 
 export async function deleteAdminIssue(adminId, issueId, deps = {}) {

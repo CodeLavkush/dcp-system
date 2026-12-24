@@ -1,15 +1,10 @@
 import { faEye } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useState } from 'react';
 import { formatRoomLabel } from '../utils/formatters.js';
 import AvatarCircle from './AvatarCircle.jsx';
 import IssueTimer from './IssueTimer.jsx';
+import ProtectedImage from './ProtectedImage.jsx';
 import StatusBadge from './StatusBadge.jsx';
-
-function isSafeImageUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return false;
-  return url.startsWith('/') || /^https?:\/\//i.test(url);
-}
 
 export default function IssueCard({
   issue,
@@ -24,8 +19,6 @@ export default function IssueCard({
   showId = false,
   detailLabel = 'View Receipt',
 }) {
-  const [failedImageUrl, setFailedImageUrl] = useState('');
-
   const isAdmin = viewerRole === 'ADMIN';
   const isWorker = viewerRole === 'WORKER';
   const isStudent = viewerRole === 'STUDENT';
@@ -56,11 +49,7 @@ export default function IssueCard({
     );
   }
 
-  const imageUrl =
-    showImage && issue.image?.url && isSafeImageUrl(issue.image.url)
-      ? issue.image.url
-      : null;
-  const imageFailed = Boolean(imageUrl && failedImageUrl === imageUrl);
+  const imageUrl = showImage && issue.image?.url ? issue.image.url : null;
 
   return (
     <article className="gsap-card dcp-surface-recessed rounded-[22px] p-3.5 transition duration-200 hover:-translate-y-0.5 hover:border-[#F4721E]/40 hover:bg-[#3A4A66] sm:rounded-[24px] sm:p-5">
@@ -138,18 +127,17 @@ export default function IssueCard({
 
       {imageUrl && (
         <div className="mt-3">
-          {imageFailed ? (
-            <p className="rounded-2xl border border-[#E9D9CA]/15 bg-[#2E3C52]/55 px-3 py-2 text-xs text-[#E9D9CA]/65">
-              Image could not be loaded.
-            </p>
-          ) : (
-            <img
-              src={imageUrl}
-              alt="Issue attachment"
-              onError={() => setFailedImageUrl(imageUrl)}
-              className="block h-auto max-h-36 w-auto max-w-full rounded-2xl border border-[#E9D9CA]/15 object-contain"
-            />
-          )}
+          <ProtectedImage
+            src={imageUrl}
+            alt="Issue attachment"
+            className="block h-auto max-h-36 w-auto max-w-full rounded-2xl border border-[#E9D9CA]/15 object-contain"
+            loadingClassName="h-28 w-40 animate-pulse rounded-2xl border border-[#E9D9CA]/15 bg-[#2E3C52]/55"
+            fallback={
+              <p className="rounded-2xl border border-[#E9D9CA]/15 bg-[#2E3C52]/55 px-3 py-2 text-xs text-[#E9D9CA]/65">
+                Image could not be loaded.
+              </p>
+            }
+          />
         </div>
       )}
 

@@ -49,6 +49,7 @@ describe('OpenAPI / Swagger Specification Completeness', () => {
       ['put', '/api/v1/admin/escalation-config'],
       ['post', '/api/v1/uploads/issues'],
       ['get', '/api/v1/uploads/issues/{fileName}'],
+      ['delete', '/api/v1/uploads/issues/{fileName}'],
     ];
 
     for (const [method, pathKey] of expectedEndpoints) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
@@ -14,12 +14,8 @@ import { lockBodyScroll } from '../utils/scrollLock.js';
 import AvatarCircle from './AvatarCircle.jsx';
 import DottedProgressBar from './DottedProgressBar.jsx';
 import IssueTimer from './IssueTimer.jsx';
+import ProtectedImage from './ProtectedImage.jsx';
 import StatusBadge from './StatusBadge.jsx';
-
-function isSafeImageUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return false;
-  return url.startsWith('/') || /^https?:\/\//i.test(url);
-}
 
 function computeLifecycleProgress(issue) {
   if (!issue) return { percent: 15, label: 'New' };
@@ -53,7 +49,6 @@ export default function IssueDetailModal({
   viewerRole,
   onClose,
 }) {
-  const [failedImageUrl, setFailedImageUrl] = useState('');
   const cardRef = useRef(null);
 
   const isOpen = Boolean(issue || loading);
@@ -100,11 +95,7 @@ export default function IssueDetailModal({
       })
     : [];
 
-  const imageUrl =
-    issue?.image?.url && isSafeImageUrl(issue.image.url)
-      ? issue.image.url
-      : null;
-  const imageFailed = Boolean(imageUrl && failedImageUrl === imageUrl);
+  const imageUrl = issue?.image?.url || null;
 
   const lifecycle = computeLifecycleProgress(issue);
   const escalation = computeEscalationProgress(issue);
@@ -337,18 +328,17 @@ export default function IssueDetailModal({
                     <p className="mb-2 text-[11px] font-bold tracking-wider text-[#E9D9CA]/70 uppercase">
                       Attached Image
                     </p>
-                    {imageFailed ? (
-                      <p className="py-3 text-xs text-[#E9D9CA]/65">
-                        Image could not be loaded.
-                      </p>
-                    ) : (
-                      <img
-                        src={imageUrl}
-                        alt="Complaint attachment"
-                        onError={() => setFailedImageUrl(imageUrl)}
-                        className="max-h-64 w-full rounded-xl object-contain"
-                      />
-                    )}
+                    <ProtectedImage
+                      src={imageUrl}
+                      alt="Complaint attachment"
+                      className="max-h-64 w-full rounded-xl object-contain"
+                      loadingClassName="h-44 w-full animate-pulse rounded-xl bg-[#2E3C52]/55"
+                      fallback={
+                        <p className="py-3 text-xs text-[#E9D9CA]/65">
+                          Image could not be loaded.
+                        </p>
+                      }
+                    />
                   </div>
                 )}
               </div>

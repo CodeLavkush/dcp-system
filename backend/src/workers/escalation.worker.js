@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import env from '../config/env.js';
 import prismaClient from '../db/index.js';
 import { getBullMQConnectionOptions } from '../config/redis.js';
 import { ESCALATION_LEVELS, QUEUE_NAMES } from '../utils/constants.js';
@@ -77,7 +78,10 @@ export async function processEscalationJob(job, deps = {}) {
     return { skipped: true, reason: 'RECIPIENT_NOT_CONFIGURED' };
   }
 
-  const claimed = await metadataSvc.claimEscalationLevel(issueId, level);
+  const appEnv = deps.env || env;
+  const claimed = await metadataSvc.claimEscalationLevel(issueId, level, {
+    env: appEnv,
+  });
   if (!claimed) {
     logger.info('Skipping escalation: level already sent for this complaint', {
       issueId,
@@ -90,7 +94,9 @@ export async function processEscalationJob(job, deps = {}) {
   try {
     await sendEmail(level, recipientEmail, issue);
     emailSent = true;
-    await metadataSvc.markEscalationCompleted(issueId, level, recipientEmail);
+    await metadataSvc.markEscalationCompleted(issueId, level, recipientEmail, {
+      env: appEnv,
+    });
 
     if (level === ESCALATION_LEVELS.MIDDLE) {
       const adminEmail = resolveAdminEmail(issue.room?.admin_id);

@@ -1,3 +1,8 @@
+import env from '../config/env.js';
+import {
+  buildCanonicalIssueImageUrl,
+  extractIssueFileName,
+} from '../services/storage.service.js';
 import { USER_ROLES, WORKFLOW_STATES } from '../utils/constants.js';
 
 export const STUDENT_SAFE_SELECT = Object.freeze({
@@ -262,6 +267,42 @@ function formatTimerForRole(issue, metadata, viewerRole, nowMs = Date.now()) {
   };
 }
 
+export function formatIssueImage(rawImage, appEnv = env) {
+  if (!rawImage || typeof rawImage !== 'object') {
+    return null;
+  }
+
+  let fileName = extractIssueFileName(rawImage.objectKey);
+  if (!fileName && typeof rawImage.url === 'string') {
+    const urlMatch =
+      /\/issues\/([a-zA-Z0-9-]+\.(?:jpg|jpeg|png|webp|gif))(?:\?.*)?$/i.exec(
+        rawImage.url.trim()
+      );
+    if (urlMatch) {
+      fileName = urlMatch[1];
+    }
+  }
+
+  if (!fileName) {
+    return null;
+  }
+
+  const objectKey = `issues/${fileName}`;
+  const canonicalUrl = buildCanonicalIssueImageUrl(objectKey, appEnv);
+
+  return {
+    objectKey,
+    url: canonicalUrl,
+    ...(rawImage.mimeType ? { mimeType: rawImage.mimeType } : {}),
+    ...(rawImage.size !== undefined && rawImage.size !== null
+      ? { size: rawImage.size }
+      : {}),
+    ...(rawImage.storageProvider
+      ? { storageProvider: rawImage.storageProvider }
+      : {}),
+  };
+}
+
 export function formatIssue(issue, metadata = null, options = {}) {
   if (!issue) return null;
   const viewerRole = options.viewerRole || USER_ROLES.ADMIN;
@@ -316,7 +357,7 @@ export function formatIssue(issue, metadata = null, options = {}) {
       : {}),
     workflowState: metadata?.workflowState || deriveDefaultWorkflowState(issue),
     routedTo: issue.worker_id ? 'WORKER' : 'ADMIN',
-    image: metadata?.image ?? null,
+    image: formatIssueImage(metadata?.image ?? null, options.env || env),
     ...(!isStudent ? { rejectionReason: metadata?.rejectionReason ?? null } : {}),
     adminRejectionReason: metadata?.adminRejectionReason ?? null,
     progressNote: metadata?.progressNote ?? null,

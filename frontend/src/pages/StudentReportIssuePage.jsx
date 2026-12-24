@@ -12,11 +12,25 @@ import { studentApi, uploadApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
 import AvatarCircle from '../components/AvatarCircle.jsx';
 import PageHeader from '../components/PageHeader.jsx';
+import ProtectedImage from '../components/ProtectedImage.jsx';
 import { useToast } from '../store/ToastContext.jsx';
 import { animateEntrance } from '../utils/animations.js';
 import { formatRoomLabel, getApiErrorMessage } from '../utils/formatters.js';
 
-const MAX_CLIENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+const parsedClientUploadMb = Number(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB);
+const MAX_CLIENT_UPLOAD_MB =
+  Number.isFinite(parsedClientUploadMb) &&
+  parsedClientUploadMb > 0 &&
+  parsedClientUploadMb <= 25
+    ? parsedClientUploadMb
+    : 5;
+const MAX_CLIENT_UPLOAD_BYTES = Math.floor(MAX_CLIENT_UPLOAD_MB * 1024 * 1024);
+const ALLOWED_CLIENT_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
 
 export default function StudentReportIssuePage() {
   const { toast } = useToast();
@@ -35,6 +49,7 @@ export default function StudentReportIssuePage() {
   const [description, setDescription] = useState('');
   const [uploadedImage, setUploadedImage] = useState(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [removingImage, setRemovingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [formError, setFormError] = useState('');
@@ -95,24 +110,58 @@ export default function StudentReportIssuePage() {
     loadRoomWorkers(roomId);
   };
 
+  const extractUploadFileName = (uploadObj) => {
+    if (!uploadObj) return '';
+    if (uploadObj.fileName) return String(uploadObj.fileName);
+    if (uploadObj.objectKey) {
+      return String(uploadObj.objectKey).split('/').pop() || '';
+    }
+    if (uploadObj.url) {
+      return String(uploadObj.url).split('?')[0].split('/').pop() || '';
+    }
+    return '';
+  };
+
   const handleImagePick = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+    if (!ALLOWED_CLIENT_IMAGE_TYPES.has(file.type)) {
       clearFileInput();
-      setUploadedImage(null);
-      setFormError('Image exceeds the 10 MB maximum upload limit.');
+      setFormError(
+        'Unsupported image format. Please select a JPEG, PNG, WEBP, or GIF image.'
+      );
       return;
     }
 
+    if (file.size <= 0) {
+      clearFileInput();
+      setFormError('Selected image file is empty.');
+      return;
+    }
+
+    if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+      clearFileInput();
+      setFormError(
+        `Image exceeds the ${MAX_CLIENT_UPLOAD_MB} MB maximum upload limit.`
+      );
+      return;
+    }
+
+    const previousUpload = uploadedImage;
     setUploadingImage(true);
     setFormError('');
     try {
       const uploaded = await uploadApi.uploadIssueImage(file);
       setUploadedImage(uploaded);
+      clearFileInput();
+
+      const prevFileName = extractUploadFileName(previousUpload);
+      const nextFileName = extractUploadFileName(uploaded);
+      if (prevFileName && prevFileName !== nextFileName) {
+        await uploadApi.deleteIssueImage(prevFileName).catch(() => {});
+      }
     } catch (err) {
-      setUploadedImage(null);
       clearFileInput();
       toast.apiError(err, 'Image upload failed');
     } finally {
@@ -120,9 +169,28 @@ export default function StudentReportIssuePage() {
     }
   };
 
-  const handleRemoveImage = () => {
-    setUploadedImage(null);
-    clearFileInput();
+  const handleRemoveImage = async () => {
+    if (!uploadedImage || removingImage) return;
+
+    const fileName = extractUploadFileName(uploadedImage);
+    setRemovingImage(true);
+    setFormError('');
+    try {
+      if (fileName) {
+        await uploadApi.deleteIssueImage(fileName);
+      }
+      setUploadedImage(null);
+      clearFileInput();
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        setUploadedImage(null);
+        clearFileInput();
+      } else {
+        toast.apiError(err, 'Failed to remove uploaded image');
+      }
+    } finally {
+      setRemovingImage(false);
+    }
   };
 
   const handleCreateIssue = async (e) => {
@@ -354,6 +422,7 @@ export default function StudentReportIssuePage() {
                   ref={fileInputRef}
                   type="file"
                   accept="image/jpeg,image/png,image/webp,image/gif"
+                  disabled={uploadingImage || removingImage || submitting}
                   onChange={handleImagePick}
                   className="hidden"
                 />
@@ -361,22 +430,32 @@ export default function StudentReportIssuePage() {
 
               {uploadedImage && (
                 <div className="flex items-center gap-3 rounded-2xl bg-[#4D6080] py-1.5 pl-1.5 pr-3 text-xs text-[#F6EDE4]">
-                  <img
+                  <ProtectedImage
                     src={uploadedImage.url}
                     alt="Preview"
                     className="h-10 w-10 shrink-0 rounded-xl object-cover"
+                    loadingClassName="h-10 w-10 shrink-0 animate-pulse rounded-xl bg-[#2E3C52]/55"
+                    fallback={
+                      <span className="px-2 text-[11px] font-semibold text-[#FFD6B9]">
+                        Preview unavailable
+                      </span>
+                    }
                   />
                   <span className="font-semibold">Attached</span>
                   <button
                     type="button"
+                    disabled={removingImage || uploadingImage || submitting}
                     onClick={handleRemoveImage}
-                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-1 text-[11px] text-[#FFD6B9] hover:bg-[#F4721E]/30"
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-1 text-[11px] text-[#FFD6B9] hover:bg-[#F4721E]/30 disabled:opacity-50"
                   >
                     <FontAwesomeIcon icon={faTrash} />
-                    <span>Remove</span>
+                    <span>{removingImage ? 'Removing...' : 'Remove'}</span>
                   </button>
                 </div>
               )}
+              <p className="w-full text-[11px] font-medium text-[#4D6080]">
+                JPEG, PNG, WEBP, or GIF up to {MAX_CLIENT_UPLOAD_MB} MB.
+              </p>
             </div>
 
             <div className="rounded-full bg-[#4D6080] p-2">
@@ -385,6 +464,7 @@ export default function StudentReportIssuePage() {
                 disabled={
                   submitting ||
                   uploadingImage ||
+                  removingImage ||
                   workersLoading ||
                   Boolean(workersError)
                 }
