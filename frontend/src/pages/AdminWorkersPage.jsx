@@ -11,6 +11,7 @@ import gsap from 'gsap';
 import { adminApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
 import AvatarCircle from '../components/AvatarCircle.jsx';
+import ConfirmModal from '../components/ConfirmModal.jsx';
 import PageHeader from '../components/PageHeader.jsx';
 import { useToast } from '../store/ToastContext.jsx';
 import { animateEntrance } from '../utils/animations.js';
@@ -40,6 +41,8 @@ export default function AdminWorkersPage() {
     password: '',
     role: 'ELECTRICIAN',
   });
+  const [pendingDeleteWorker, setPendingDeleteWorker] = useState(null);
+  const deletingWorkerRef = useRef(false);
 
   const loadWorkers = useCallback(async () => {
     setLoading(true);
@@ -162,12 +165,24 @@ export default function AdminWorkersPage() {
     }
   };
 
-  const handleDeleteWorker = async (worker) => {
-    const confirmed = window.confirm(
-      `Remove worker ${worker.firstName} ${worker.lastName}? Any open assigned complaints will be routed to Admin.`
-    );
-    if (!confirmed) return;
+  const handleDeleteWorker = (worker) => {
+    if (deletingWorkerRef.current || busyKey) return;
+    setFormError('');
+    setPendingDeleteWorker(worker);
+  };
 
+  const cancelDeleteWorker = useCallback(() => {
+    if (deletingWorkerRef.current) return;
+    setPendingDeleteWorker(null);
+  }, []);
+
+  const confirmDeleteWorker = useCallback(async () => {
+    const worker = pendingDeleteWorker;
+    if (!worker?.id || deletingWorkerRef.current || busyKey) {
+      return;
+    }
+
+    deletingWorkerRef.current = true;
     setFormError('');
     setBusyKey(`worker-${worker.id}`);
     try {
@@ -175,14 +190,17 @@ export default function AdminWorkersPage() {
       if (editingWorkerId === worker.id) {
         setEditingWorkerId('');
       }
+      setPendingDeleteWorker(null);
       toast.success('Worker removed.');
       await loadWorkers();
     } catch (err) {
+      setPendingDeleteWorker(null);
       toast.apiError(err, 'Failed to remove worker');
     } finally {
+      deletingWorkerRef.current = false;
       setBusyKey('');
     }
-  };
+  }, [busyKey, editingWorkerId, loadWorkers, pendingDeleteWorker, toast]);
 
   return (
     <div ref={pageRef} className="space-y-5">
@@ -462,6 +480,29 @@ export default function AdminWorkersPage() {
           </div>
         </section>
       </div>
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteWorker)}
+        title="Remove Worker"
+        message="Are you sure you want to remove this worker? Any open assigned complaints will be routed to Admin."
+        subject={
+          pendingDeleteWorker
+            ? `${pendingDeleteWorker.firstName} ${pendingDeleteWorker.lastName}${
+                pendingDeleteWorker.role ? ` (${pendingDeleteWorker.role})` : ''
+              }`
+            : ''
+        }
+        subjectLabel="Worker"
+        cancelLabel="Cancel"
+        confirmLabel="Remove Worker"
+        loadingLabel="Removing..."
+        loading={
+          Boolean(pendingDeleteWorker?.id) &&
+          busyKey === `worker-${pendingDeleteWorker.id}`
+        }
+        onCancel={cancelDeleteWorker}
+        onConfirm={confirmDeleteWorker}
+      />
     </div>
   );
 }
