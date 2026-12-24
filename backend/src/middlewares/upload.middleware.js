@@ -46,8 +46,10 @@ export function verifyImageMagicBytes(buffer, mimeType) {
         buffer[2] === 0x4e &&
         buffer[3] === 0x47
       );
-    case 'image/gif':
-      return buffer.subarray(0, 4).toString('ascii') === 'GIF8';
+    case 'image/gif': {
+      const sig = buffer.subarray(0, 6).toString('ascii');
+      return sig === 'GIF87a' || sig === 'GIF89a';
+    }
     case 'image/webp':
       return (
         buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&

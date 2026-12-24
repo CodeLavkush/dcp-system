@@ -6,26 +6,35 @@ import env from '../config/env.js';
  * Issue a signed JWT with a unique JTI for revocation support.
  * @param {{ sub: string, role: string, adminId?: string }} payload
  */
-export function signAccessToken(payload) {
+export function signAccessToken(payload, options = {}) {
   const jti = crypto.randomUUID();
+  const authAtMs =
+    typeof options.authAtMs === 'number' && Number.isFinite(options.authAtMs)
+      ? options.authAtMs
+      : Date.now();
   const tokenPayload = {
     sub: payload.sub,
     role: payload.role,
     ...(payload.adminId ? { adminId: payload.adminId } : {}),
     jti,
+    authAtMs,
   };
 
-  const token = jwt.sign(tokenPayload, env.JWT_SECRET, {
+  const expiresIn = options.expiresIn ?? env.JWT_EXPIRES_IN;
+  const secret = options.secret ?? env.JWT_SECRET;
+
+  const token = jwt.sign(tokenPayload, secret, {
     algorithm: 'HS256',
-    expiresIn: env.JWT_EXPIRES_IN,
+    expiresIn,
     issuer: 'dcp-api',
   });
 
   return { token, jti };
 }
 
-export function verifyAccessToken(token) {
-  return jwt.verify(token, env.JWT_SECRET, {
+export function verifyAccessToken(token, options = {}) {
+  const secret = options.secret ?? env.JWT_SECRET;
+  return jwt.verify(token, secret, {
     algorithms: ['HS256'],
     issuer: 'dcp-api',
   });

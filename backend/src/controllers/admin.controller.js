@@ -1,3 +1,5 @@
+import env from '../config/env.js';
+import { getRequestEnv } from '../middlewares/auth.middleware.js';
 import * as defaultAdminService from '../services/admin.service.js';
 import * as defaultIssueService from '../services/issue.service.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
@@ -12,7 +14,9 @@ function getAdminService(req) {
 
 export async function getDashboard(req, res) {
   const issueService = getIssueService(req);
-  const result = await issueService.getAdminDashboard(req.user.id);
+  const result = await issueService.getAdminDashboard(req.user.id, {
+    env: getRequestEnv(req, env),
+  });
   return sendSuccess(res, 200, result, 'Admin dashboard retrieved successfully');
 }
 
@@ -20,7 +24,8 @@ export async function listIssues(req, res) {
   const issueService = getIssueService(req);
   const result = await issueService.listAdminIssues(
     req.user.id,
-    req.validated?.query || {}
+    req.validated?.query || {},
+    { env: getRequestEnv(req, env) }
   );
   return sendSuccess(res, 200, result, 'Admin complaints retrieved successfully');
 }
@@ -29,7 +34,8 @@ export async function getIssueById(req, res) {
   const issueService = getIssueService(req);
   const result = await issueService.getAdminIssueById(
     req.user.id,
-    req.validated.params.issueId
+    req.validated.params.issueId,
+    { env: getRequestEnv(req, env) }
   );
   return sendSuccess(res, 200, result, 'Complaint details retrieved successfully');
 }
@@ -39,7 +45,8 @@ export async function resolveIssue(req, res) {
   const result = await issueService.resolveAdminIssue(
     req.user.id,
     req.validated.params.issueId,
-    req.validated?.body || {}
+    req.validated?.body || {},
+    { env: getRequestEnv(req, env) }
   );
   return sendSuccess(res, 200, result, 'Complaint resolved by Admin');
 }
@@ -49,7 +56,8 @@ export async function rejectIssue(req, res) {
   const result = await issueService.rejectAdminIssue(
     req.user.id,
     req.validated.params.issueId,
-    req.validated.body
+    req.validated.body,
+    { env: getRequestEnv(req, env) }
   );
   return sendSuccess(res, 200, result, 'Complaint closed/rejected by Admin');
 }
@@ -58,7 +66,8 @@ export async function deleteIssue(req, res) {
   const issueService = getIssueService(req);
   const result = await issueService.deleteAdminIssue(
     req.user.id,
-    req.validated.params.issueId
+    req.validated.params.issueId,
+    { env: getRequestEnv(req, env) }
   );
   return sendSuccess(
     res,
@@ -82,19 +91,29 @@ export async function createWorker(req, res) {
 
 export async function updateWorker(req, res) {
   const adminService = getAdminService(req);
+  const tokenBlacklistSvc = req.app?.locals?.services?.tokenBlacklist;
   const worker = await adminService.updateWorker(
     req.user.id,
     req.validated.params.workerId,
-    req.validated.body
+    req.validated.body,
+    {
+      env: getRequestEnv(req, env),
+      ...(tokenBlacklistSvc ? { tokenBlacklist: tokenBlacklistSvc } : {}),
+    }
   );
   return sendSuccess(res, 200, { worker }, 'Worker updated successfully');
 }
 
 export async function deleteWorker(req, res) {
   const adminService = getAdminService(req);
+  const tokenBlacklistSvc = req.app?.locals?.services?.tokenBlacklist;
   const result = await adminService.deleteWorker(
     req.user.id,
-    req.validated.params.workerId
+    req.validated.params.workerId,
+    {
+      env: getRequestEnv(req, env),
+      ...(tokenBlacklistSvc ? { tokenBlacklist: tokenBlacklistSvc } : {}),
+    }
   );
   return sendSuccess(res, 200, result, 'Worker removed successfully');
 }

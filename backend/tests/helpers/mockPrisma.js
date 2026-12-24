@@ -120,7 +120,14 @@ export function createMockPrisma() {
     $transaction: async (fn) => fn(db),
 
     admin: {
-      findMany: async () => store.admins.map((a) => ({ ...a })),
+      findMany: async ({ select, orderBy, skip = 0, take } = {}) => {
+        const ordered = orderBy
+          ? sortByOrderBy(store.admins, orderBy)
+          : store.admins;
+        const sliced =
+          take !== undefined ? ordered.slice(skip, skip + take) : ordered;
+        return sliced.map((a) => applySelect(a, select));
+      },
       findUnique: async ({ where }) =>
         store.admins.find((a) => a.id === where.id || a.secret_code === where.secret_code) || null,
       create: async ({ data }) => {
@@ -269,6 +276,16 @@ export function createMockPrisma() {
         if (idx === -1) return null;
         store.issues[idx] = { ...store.issues[idx], ...data };
         return hydrateIssue(store.issues[idx], include);
+      },
+      delete: async ({ where }) => {
+        const idx = store.issues.findIndex((i) => i.id === where.id);
+        if (idx === -1) {
+          const err = new Error('Record not found');
+          err.code = 'P2025';
+          throw err;
+        }
+        const [removed] = store.issues.splice(idx, 1);
+        return { ...removed };
       },
       updateMany: async ({ where = {}, data = {} }) => {
         let count = 0;

@@ -21,7 +21,10 @@ async function main() {
   }
 
   await connectDB();
-  const hashed = await hashSecret(secretCode);
+  const hashed = await hashSecret(secretCode, {
+    label: 'Admin secret code',
+    minLength: 8,
+  });
   const admin = await prisma.admin.create({
     data: {
       secret_code: hashed,

@@ -1,5 +1,5 @@
 import app from './app.js';
-import env from './config/env.js';
+import env, { assertSafeProductionUrls } from './config/env.js';
 import {
   connectRedis,
   disconnectRedis,
@@ -13,10 +13,13 @@ import { startWorkers, stopWorkers } from './workers/index.js';
 let server = null;
 
 async function bootstrap() {
-  if (env.NODE_ENV === 'production' && env.IS_DEFAULT_JWT_SECRET) {
-    logger.warn(
-      'SECURITY WARNING: Using default placeholder JWT_SECRET in production. Set a strong random JWT_SECRET immediately.'
-    );
+  if (env.NODE_ENV === 'production') {
+    if (env.IS_DEFAULT_JWT_SECRET) {
+      throw new Error(
+        'Refusing to start in production with a default/placeholder JWT_SECRET.'
+      );
+    }
+    assertSafeProductionUrls(env);
   }
 
   await connectDB();

@@ -1,40 +1,84 @@
 import ApiError from '../utils/ApiError.js';
 import { verifyAccessToken } from '../utils/jwt.js';
 import env from '../config/env.js';
-import { isTokenRevoked } from '../services/tokenBlacklist.service.js';
+import * as defaultTokenBlacklist from '../services/tokenBlacklist.service.js';
 
-function extractToken(req) {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const bearerToken = authHeader.slice(7).trim();
-    if (bearerToken) {
-      return bearerToken;
+export function getRequestEnv(req, fallbackEnv = env) {
+  return req?.app?.locals?.env || fallbackEnv;
+}
+
+/**
+ * Resolve authentication token and its exact transport source (`bearer` vs `cookie`).
+ * Explicit Bearer headers never fall back to cookie authentication.
+ */
+export function extractAuthTokenWithSource(req, fallbackEnv = env) {
+  const appEnv = getRequestEnv(req, fallbackEnv);
+  const authHeader = req.headers?.authorization;
+
+  if (typeof authHeader === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (match && match[1].trim()) {
+      return {
+        source: 'bearer',
+        token: match[1].trim(),
+      };
     }
   }
 
-  if (req.cookies && req.cookies[env.COOKIE_NAME]) {
-    return req.cookies[env.COOKIE_NAME];
+  if (req.cookies && req.cookies[appEnv.COOKIE_NAME]) {
+    return {
+      source: 'cookie',
+      token: req.cookies[appEnv.COOKIE_NAME],
+    };
   }
 
-  return null;
+  return {
+    source: null,
+    token: null,
+  };
 }
 
 export async function authenticate(req, _res, next) {
   try {
-    const token = extractToken(req);
+    const appEnv = getRequestEnv(req);
+    const { token, source } = extractAuthTokenWithSource(req, appEnv);
     if (!token) {
       throw new ApiError(401, 'Authentication required');
     }
 
     let decoded;
     try {
-      decoded = verifyAccessToken(token);
+      decoded = verifyAccessToken(token, { secret: appEnv.JWT_SECRET });
     } catch {
       throw new ApiError(401, 'Invalid or expired authentication token');
     }
 
-    if (await isTokenRevoked(decoded.jti)) {
+    if (!decoded?.sub || !decoded?.role || !decoded?.jti) {
+      throw new ApiError(401, 'Invalid or expired authentication token');
+    }
+
+    const tokenBlacklistSvc =
+      req.app?.locals?.services?.tokenBlacklist || defaultTokenBlacklist;
+    if (await tokenBlacklistSvc.isTokenRevoked(decoded.jti, { env: appEnv })) {
       throw new ApiError(401, 'Session has been logged out');
+    }
+
+    const tokenIssuedMs =
+      typeof decoded.authAtMs === 'number'
+        ? decoded.authAtMs
+        : typeof decoded.iat === 'number'
+          ? decoded.iat * 1000
+          : 0;
+    if (
+      typeof tokenBlacklistSvc.isUserSessionRevoked === 'function' &&
+      (await tokenBlacklistSvc.isUserSessionRevoked(
+        decoded.role,
+        decoded.sub,
+        tokenIssuedMs,
+        { env: appEnv }
+      ))
+    ) {
+      throw new ApiError(401, 'Session has been invalidated; please sign in again');
     }
 
     req.user = {
@@ -43,6 +87,8 @@ export async function authenticate(req, _res, next) {
       adminId: decoded.adminId || null,
       jti: decoded.jti,
       exp: decoded.exp,
+      authAtMs: tokenIssuedMs,
+      authSource: source,
     };
     req.token = token;
 

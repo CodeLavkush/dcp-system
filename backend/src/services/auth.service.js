@@ -2,6 +2,7 @@ import prismaClient from '../db/index.js';
 import ApiError from '../utils/ApiError.js';
 import { USER_ROLES } from '../utils/constants.js';
 import { getRemainingTtlSeconds, signAccessToken } from '../utils/jwt.js';
+import logger from '../utils/logger.js';
 import { hashSecret, verifySecret } from '../utils/password.js';
 import {
   formatAdmin,
@@ -22,7 +23,10 @@ export async function registerStudent(payload, deps = {}) {
     throw new ApiError(409, 'A student account with this email already exists');
   }
 
-  const hashedPassword = await hashSecret(payload.password);
+  const hashedPassword = await hashSecret(payload.password, {
+    label: 'Password',
+    minLength: 8,
+  });
 
   const student = await db.student.create({
     data: {
@@ -36,10 +40,16 @@ export async function registerStudent(payload, deps = {}) {
     },
   });
 
-  const { token } = signAccessToken({
-    sub: student.id,
-    role: USER_ROLES.STUDENT,
-  });
+  const { token } = signAccessToken(
+    {
+      sub: student.id,
+      role: USER_ROLES.STUDENT,
+    },
+    {
+      expiresIn: deps.env?.JWT_EXPIRES_IN,
+      secret: deps.env?.JWT_SECRET,
+    }
+  );
 
   return {
     user: formatStudent(student),
@@ -59,10 +69,16 @@ export async function loginStudent(payload, deps = {}) {
     throw new ApiError(401, 'Invalid email or password');
   }
 
-  const { token } = signAccessToken({
-    sub: student.id,
-    role: USER_ROLES.STUDENT,
-  });
+  const { token } = signAccessToken(
+    {
+      sub: student.id,
+      role: USER_ROLES.STUDENT,
+    },
+    {
+      expiresIn: deps.env?.JWT_EXPIRES_IN,
+      secret: deps.env?.JWT_SECRET,
+    }
+  );
 
   return {
     user: formatStudent(student),
@@ -82,17 +98,37 @@ export async function loginWorker(payload, deps = {}) {
     throw new ApiError(401, 'Invalid email or password');
   }
 
-  const { token } = signAccessToken({
-    sub: worker.id,
-    role: USER_ROLES.WORKER,
-    adminId: worker.admin_id,
+  // Re-verify worker existence and password hash after bcrypt so concurrent deletion or password reset cannot issue a stale token.
+  const currentWorker = await db.worker.findUnique({
+    where: { id: worker.id },
+    select: { id: true, password: true, admin_id: true },
   });
+  if (
+    !currentWorker ||
+    (currentWorker.password && currentWorker.password !== worker.password)
+  ) {
+    throw new ApiError(401, 'Invalid email or password');
+  }
+
+  const { token } = signAccessToken(
+    {
+      sub: worker.id,
+      role: USER_ROLES.WORKER,
+      adminId: currentWorker.admin_id ?? worker.admin_id,
+    },
+    {
+      expiresIn: deps.env?.JWT_EXPIRES_IN,
+      secret: deps.env?.JWT_SECRET,
+    }
+  );
 
   return {
     user: formatWorker(worker, { includeAuthRole: true }),
     accessToken: token,
   };
 }
+
+const MAX_ADMIN_LOGIN_SCAN = 25;
 
 export async function loginAdmin(payload, deps = {}) {
   const db = deps.prisma || prismaClient;
@@ -109,7 +145,14 @@ export async function loginAdmin(payload, deps = {}) {
   } else {
     const admins = await db.admin.findMany({
       select: { id: true, secret_code: true },
+      orderBy: { id: 'asc' },
+      take: MAX_ADMIN_LOGIN_SCAN,
     });
+    if (admins.length >= MAX_ADMIN_LOGIN_SCAN) {
+      logger.warn('Admin login scan reached bounded cap; specify adminId explicitly', {
+        cap: MAX_ADMIN_LOGIN_SCAN,
+      });
+    }
     for (const admin of admins) {
       if (await verifySecret(payload.secretCode, admin.secret_code)) {
         matchedAdmin = admin;
@@ -122,10 +165,16 @@ export async function loginAdmin(payload, deps = {}) {
     throw new ApiError(401, 'Invalid admin credentials');
   }
 
-  const { token } = signAccessToken({
-    sub: matchedAdmin.id,
-    role: USER_ROLES.ADMIN,
-  });
+  const { token } = signAccessToken(
+    {
+      sub: matchedAdmin.id,
+      role: USER_ROLES.ADMIN,
+    },
+    {
+      expiresIn: deps.env?.JWT_EXPIRES_IN,
+      secret: deps.env?.JWT_SECRET,
+    }
+  );
 
   return {
     user: formatAdmin(matchedAdmin),
@@ -137,7 +186,7 @@ export async function logoutSession(user, deps = {}) {
   const blacklist = deps.tokenBlacklist || { revokeToken };
   const ttlSeconds = getRemainingTtlSeconds(user);
   if (user?.jti && ttlSeconds > 0) {
-    await blacklist.revokeToken(user.jti, ttlSeconds);
+    await blacklist.revokeToken(user.jti, ttlSeconds, { env: deps.env });
   }
   return { loggedOut: true };
 }

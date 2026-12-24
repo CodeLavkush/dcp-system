@@ -1,18 +1,28 @@
 import { createClient } from 'redis';
 import env from './env.js';
 import logger from '../utils/logger.js';
+import {
+  extractRedisPassword,
+  resolveRedisUrl,
+} from '../utils/redisUrl.js';
 
 let redisClient = null;
 let redisConnectPromise = null;
 let redisReady = false;
 
 /**
- * Parse REDIS_URL into a plain connection options object compatible with BullMQ / ioredis.
+ * Parse REDIS_URL (with optional REDIS_PASSWORD) into plain BullMQ / ioredis options.
  * @param {string} redisUrl
+ * @param {string} [redisPassword]
  */
-export function getBullMQConnectionOptions(redisUrl = env.REDIS_URL) {
-  const url = new URL(redisUrl);
-  const dbPath = url.pathname && url.pathname.length > 1 ? Number(url.pathname.slice(1)) : 0;
+export function getBullMQConnectionOptions(
+  redisUrl = env.REDIS_URL,
+  redisPassword = env.REDIS_PASSWORD
+) {
+  const resolvedUrl = resolveRedisUrl({ redisUrl, redisPassword });
+  const url = new URL(resolvedUrl);
+  const dbPath =
+    url.pathname && url.pathname.length > 1 ? Number(url.pathname.slice(1)) : 0;
 
   return {
     host: url.hostname || '127.0.0.1',
@@ -27,8 +37,15 @@ export function getBullMQConnectionOptions(redisUrl = env.REDIS_URL) {
 
 export function getRedisClient() {
   if (!redisClient) {
+    const resolvedUrl = resolveRedisUrl({
+      redisUrl: env.REDIS_URL,
+      redisPassword: env.REDIS_PASSWORD,
+    });
+    const password = extractRedisPassword(resolvedUrl) || env.REDIS_PASSWORD;
+
     redisClient = createClient({
-      url: env.REDIS_URL,
+      url: resolvedUrl,
+      ...(password ? { password } : {}),
       socket: {
         reconnectStrategy(retries) {
           if (env.NODE_ENV === 'test') {
@@ -42,6 +59,10 @@ export function getRedisClient() {
     redisClient.on('ready', () => {
       redisReady = true;
       logger.info('Redis client ready');
+    });
+
+    redisClient.on('reconnecting', () => {
+      redisReady = false;
     });
 
     redisClient.on('end', () => {
@@ -86,7 +107,12 @@ export async function disconnectRedis() {
 }
 
 export function isRedisReady() {
-  return Boolean(redisClient && redisClient.isOpen && redisReady);
+  return Boolean(
+    redisClient &&
+      redisClient.isOpen &&
+      (redisClient.isReady ?? true) &&
+      redisReady
+  );
 }
 
 export async function checkRedisHealth() {

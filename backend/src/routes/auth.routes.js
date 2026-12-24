@@ -1,8 +1,7 @@
 import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
-import env from '../config/env.js';
 import * as authController from '../controllers/auth.controller.js';
 import { authenticate } from '../middlewares/auth.middleware.js';
+import { createRateLimiters } from '../middlewares/rateLimit.middleware.js';
 import validate from '../middlewares/validate.middleware.js';
 import {
   adminLoginSchema,
@@ -10,61 +9,51 @@ import {
   studentRegisterSchema,
 } from '../validators/auth.validator.js';
 
-const router = Router();
+export function createAuthRouter(rateLimiters = createRateLimiters()) {
+  const router = Router();
 
-const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 50,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  skip: () => env.NODE_ENV === 'test',
-  message: {
-    success: false,
-    message: 'Too many authentication attempts, please try again later',
-  },
-});
+  router.post(
+    '/student/register',
+    rateLimiters.studentRegister,
+    validate({ body: studentRegisterSchema }),
+    authController.registerStudent
+  );
 
-const adminAuthRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 15,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  skip: () => env.NODE_ENV === 'test',
-  message: {
-    success: false,
-    message: 'Too many admin authentication attempts, please try again later',
-  },
-});
+  router.post(
+    '/student/login',
+    rateLimiters.studentLogin,
+    validate({ body: emailPasswordLoginSchema }),
+    authController.loginStudent
+  );
 
-router.post(
-  '/student/register',
-  authRateLimiter,
-  validate({ body: studentRegisterSchema }),
-  authController.registerStudent
-);
+  router.post(
+    '/worker/login',
+    rateLimiters.workerLogin,
+    validate({ body: emailPasswordLoginSchema }),
+    authController.loginWorker
+  );
 
-router.post(
-  '/student/login',
-  authRateLimiter,
-  validate({ body: emailPasswordLoginSchema }),
-  authController.loginStudent
-);
+  router.post(
+    '/admin/login',
+    rateLimiters.adminLogin,
+    validate({ body: adminLoginSchema }),
+    authController.loginAdmin
+  );
 
-router.post(
-  '/worker/login',
-  authRateLimiter,
-  validate({ body: emailPasswordLoginSchema }),
-  authController.loginWorker
-);
+  router.post(
+    '/logout',
+    authenticate,
+    rateLimiters.generalApi,
+    authController.logout
+  );
+  router.get(
+    '/me',
+    authenticate,
+    rateLimiters.generalApi,
+    authController.getMe
+  );
 
-router.post(
-  '/admin/login',
-  adminAuthRateLimiter,
-  validate({ body: adminLoginSchema }),
-  authController.loginAdmin
-);
+  return router;
+}
 
-router.post('/logout', authenticate, authController.logout);
-router.get('/me', authenticate, authController.getMe);
-
-export default router;
+export default createAuthRouter();

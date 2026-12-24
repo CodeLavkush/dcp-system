@@ -5,9 +5,12 @@ import {
   ROOM_TYPES,
 } from '../utils/constants.js';
 import {
+  int4Schema,
   optionalEnum,
   optionalInt,
   paginationQueryFields,
+  PG_INT4_MAX,
+  PG_INT4_MIN,
 } from './auth.validator.js';
 
 export const roomIdParamSchema = z.object({
@@ -21,8 +24,12 @@ export const issueIdParamSchema = z.object({
 export const listRoomsQuerySchema = z.object({
   roomType: optionalEnum(ROOM_TYPES),
   buildingType: optionalEnum(BUILDING_TYPES),
-  floorNo: optionalInt(z.coerce.number().int()),
-  roomNo: optionalInt(z.coerce.number().int()),
+  floorNo: optionalInt(
+    int4Schema({ min: PG_INT4_MIN, max: PG_INT4_MAX, fieldName: 'floorNo' })
+  ),
+  roomNo: optionalInt(
+    int4Schema({ min: 0, max: PG_INT4_MAX, fieldName: 'roomNo' })
+  ),
   ...paginationQueryFields,
 });
 
@@ -43,8 +50,18 @@ export const createIssueSchema = z.object({
   imageUrl: z
     .string()
     .trim()
-    .url('imageUrl must be a valid URL')
     .max(1000)
+    .refine((val) => {
+      if (val.startsWith('/api/v1/uploads/issues/')) {
+        return true;
+      }
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, 'imageUrl must be a valid URL')
     .optional()
     .nullable(),
   imageKey: z.string().trim().min(1).max(500).optional().nullable(),
