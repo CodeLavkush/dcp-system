@@ -4,6 +4,7 @@ import gsap from 'gsap';
 import { ArrowLeft, ArrowRight, KeyRound } from 'lucide-react';
 import { authApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
+import BrandLogo from '../components/BrandLogo.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { animateEntrance } from '../utils/animations.js';
 import { ROLE_HOME_ROUTES } from '../utils/constants.js';
@@ -74,6 +75,22 @@ export default function AdminAuthPage() {
     >
       <section className="gsap-admin-auth flex w-full max-w-md flex-col justify-between rounded-[36px] bg-gradient-to-b from-[#54698C] via-[#4D6080] to-[#3E4F6B] p-6 text-[#F6EDE4] shadow-[0_34px_70px_-20px_rgba(24,34,51,0.52)] ring-1 ring-[#E9D9CA]/18 sm:p-7">
         <div>
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F4721E] shadow-[0_0_10px_rgba(244,114,30,0.85)]" />
+                <span className="text-[11px] font-bold tracking-[0.18em] text-[#E9D9CA]/75 uppercase">
+                  DCP Portal
+                </span>
+              </div>
+              <p className="mt-1 text-xs font-semibold text-[#E9D9CA]/75">
+                Authorized Administrative Access
+              </p>
+            </div>
+
+            <BrandLogo size="md" />
+          </div>
+
           <div
             className="dcp-card-sand relative mb-6 overflow-hidden rounded-[28px] p-5 text-center"
             style={{ '--notch-bg': '#4D6080' }}

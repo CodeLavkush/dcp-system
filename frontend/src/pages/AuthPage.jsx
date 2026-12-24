@@ -4,6 +4,7 @@ import gsap from 'gsap';
 import { ArrowRight } from 'lucide-react';
 import { authApi } from '../api/endpoints.js';
 import AlertBanner from '../components/AlertBanner.jsx';
+import BrandLogo from '../components/BrandLogo.jsx';
 import { useAuth } from '../store/AuthContext.jsx';
 import { animateEntrance, prefersReducedMotion } from '../utils/animations.js';
 import {
@@ -160,10 +161,10 @@ export default function AuthPage() {
     >
       <section className="gsap-auth flex w-full max-w-md flex-col justify-between rounded-[36px] bg-gradient-to-b from-[#54698C] via-[#4D6080] to-[#3E4F6B] p-5 text-[#F6EDE4] shadow-[0_34px_70px_-20px_rgba(24,34,51,0.52)] ring-1 ring-[#E9D9CA]/18 sm:p-7">
         <div>
-          <div className="mb-5 flex items-center justify-between">
-            <div>
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#F4721E] shadow-[0_0_10px_rgba(244,114,30,0.85)]" />
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F4721E] shadow-[0_0_10px_rgba(244,114,30,0.85)]" />
                 <span className="text-[11px] font-bold tracking-[0.18em] text-[#E9D9CA]/75 uppercase">
                   DCP Portal
                 </span>
@@ -175,9 +176,7 @@ export default function AuthPage() {
               </h1>
             </div>
 
-            <span className="dcp-card-sand inline-flex h-12 w-12 items-center justify-center rounded-2xl text-sm font-extrabold text-[#1F2A3C]">
-              DCP
-            </span>
+            <BrandLogo size="md" />
           </div>
 
           <div

@@ -10,6 +10,7 @@ import {
   getNavigationForRole,
   getProfileRouteForRole,
 } from '../utils/navigation.js';
+import BrandLogo from './BrandLogo.jsx';
 import SidebarNavItem from './SidebarNavItem.jsx';
 
 export default function Sidebar({
@@ -53,9 +54,7 @@ export default function Sidebar({
           }`}
         >
           <div className="flex min-w-0 items-center gap-3">
-            <span className="dcp-card-sand inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-extrabold tracking-tight text-[#1F2A3C]">
-              DCP
-            </span>
+            <BrandLogo size="sm" />
             <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
               <p className="truncate text-sm font-extrabold text-[#F6EDE4]">
                 DCP Portal
