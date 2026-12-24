@@ -4,7 +4,7 @@
 
 1. Configure environment variables:
    ```bash
-   cp .env.example .env
+   cp .env.sample .env
    ```
 2. Start PostgreSQL 17 and Redis (or run `docker compose up -d postgres redis` from the repository root).
 3. Sync the unchanged Prisma schema and generate Prisma Client:
