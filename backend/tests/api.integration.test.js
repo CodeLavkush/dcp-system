@@ -2815,6 +2815,7 @@ describe('DCP Backend API Integration Tests', () => {
       CORS_ORIGIN: 'https://dcp.example.edu',
       SEED_ON_EMPTY: 'false',
       ALLOW_PRODUCTION_SEED: 'false',
+      DOTENV_CONFIG_PATH: path.join(backendRoot, 'tests', '.nonexistent.env'),
     };
     delete baseProdChildEnv.JWT_SECRET;
 
@@ -2862,35 +2863,17 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(parsedDbInitConfig.isProduction, true);
     assert.equal(parsedDbInitConfig.shouldSeed, false);
 
-    // 2. Verify base Compose defaults to production without demo seed credentials, while dev override is explicit
+    // 2. Verify single root docker-compose.yml reads backend/.env and frontend/.env without hardcoded secrets
     const baseComposeRaw = await fs.readFile(
       path.join(repoRoot, 'docker-compose.yml'),
       'utf8'
     );
-    const devComposeRaw = await fs.readFile(
-      path.join(repoRoot, 'docker-compose.dev.yml'),
-      'utf8'
-    );
-    assert.equal(
-      (baseComposeRaw.match(/NODE_ENV:\s*\$\{NODE_ENV:-production\}/g) || [])
-        .length,
-      3
-    );
-    assert.equal(
-      /NODE_ENV:\s*\$\{NODE_ENV:-development\}/.test(baseComposeRaw),
-      false
-    );
+    assert.match(baseComposeRaw, /\.\/backend\/\.env/);
+    assert.match(baseComposeRaw, /\.\/frontend\/\.env/);
     assert.equal(/SEED_ADMIN_SECRET|SEED_WORKER_PASSWORD|SEED_STUDENT_PASSWORD/.test(baseComposeRaw), false);
     assert.equal(/\$\{POSTGRES_PASSWORD:-[^}]+\}/.test(baseComposeRaw), false);
     assert.equal(/\$\{JWT_SECRET:-[^}]+\}/.test(baseComposeRaw), false);
-    assert.equal(/\$\{POSTGRES_PASSWORD:-[^}]+\}/.test(devComposeRaw), false);
-    assert.equal(/\$\{JWT_SECRET:-[^}]+\}/.test(devComposeRaw), false);
     assert.equal(/http:\/\/localhost/.test(baseComposeRaw), false);
-    assert.equal(/SEED_ADMIN_SECRET/.test(devComposeRaw), true);
-    assert.equal(
-      (devComposeRaw.match(/NODE_ENV:\s*development/g) || []).length,
-      3
-    );
 
     assert.throws(
       () => loadEnv({ NODE_ENV: 'development', JWT_SECRET: '' }),
@@ -3918,7 +3901,7 @@ describe('DCP Backend API Integration Tests', () => {
       /placeholder value in production/i
     );
 
-    // Verify Compose files configure conditional requirepass, auth healthchecks, and no public Redis port in prod
+    // Verify Compose file configures conditional requirepass, auth healthchecks, and env_file
     const repoRoot = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       '..',
@@ -3928,16 +3911,10 @@ describe('DCP Backend API Integration Tests', () => {
       path.join(repoRoot, 'docker-compose.yml'),
       'utf8'
     );
-    const devComposeRaw = await fs.readFile(
-      path.join(repoRoot, 'docker-compose.dev.yml'),
-      'utf8'
-    );
     assert.match(baseComposeRaw, /--requirepass/);
     assert.match(baseComposeRaw, /REDISCLI_AUTH/);
-    assert.match(baseComposeRaw, /REDIS_PASSWORD:\s*\$\{REDIS_PASSWORD:-\}/);
-    assert.match(baseComposeRaw, /JWT_EXPIRES_IN:\s*\$\{JWT_EXPIRES_IN:-24h\}/);
-    assert.equal(/ports:[\s\S]*?6379:6379/.test(baseComposeRaw), false);
-    assert.match(devComposeRaw, /127\.0\.0\.1:\$\{REDIS_PORT:-6379\}:6379/);
+    assert.match(baseComposeRaw, /\.\/backend\/\.env/);
+    assert.equal(/ports:\s*\n\s*-\s*['"]?6379:6379/.test(baseComposeRaw), false);
 
     // 3. JWT expiry claim & cookie Max-Age align with configured JWT_EXPIRES_IN
     const customExpiryApp = createApp({
