@@ -248,13 +248,7 @@ export function createRateLimiters(appEnv = env, options = {}) {
     windowMs,
     limit: options.adminLoginMax ?? appEnv.RATE_LIMIT_ADMIN_AUTH_MAX ?? 10,
     message: 'Too many admin authentication attempts, please try again later',
-    keyGenerator: (req) => {
-      const adminId =
-        typeof req.body?.adminId === 'string' ? req.body.adminId.trim() : '';
-      return adminId
-        ? `ip:${safeIpKey(req)}:admin:${adminId}`
-        : `ip:${safeIpKey(req)}`;
-    },
+    keyGenerator: (req) => `ip:${safeIpKey(req)}`,
     storeOptions,
   });
 

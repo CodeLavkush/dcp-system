@@ -9,6 +9,7 @@ import {
   extractRedisPassword,
   resolveRedisUrl,
 } from '../utils/redisUrl.js';
+import { getPasswordValidationError } from '../utils/password.js';
 
 function parseOptionalBoolean(val) {
   if (val === undefined || val === null) return undefined;
@@ -78,6 +79,7 @@ const envSchema = z.object({
   REDIS_URL: z.string().default('redis://localhost:6379'),
   REDIS_PASSWORD: z.string().optional().default(''),
   JWT_SECRET: z.string().min(16).optional(),
+  ADMIN_SECRET_CODE: z.string().optional().default(''),
   JWT_EXPIRES_IN: z.string().trim().optional().default(''),
   COOKIE_NAME: z.string().default('dcp_token'),
   COOKIE_SAME_SITE: z.preprocess(
@@ -98,7 +100,6 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().optional().default(''),
   EMAIL_TRANSPORT: z.enum(['smtp', 'json']).optional(),
   ADMIN_EMAIL: z.string().email().optional().or(z.literal('')).default(''),
-  ADMIN_EMAIL_MAP: z.string().optional().default(''),
   STORAGE_DRIVER: z.enum(['auto', 'r2', 'local']).default('auto'),
   R2_ENDPOINT: z.string().optional().default(''),
   R2_REGION: z.string().default('auto'),
@@ -142,16 +143,6 @@ const envSchema = z.object({
   FRONTEND_URL: z.string().optional().default(''),
 });
 
-function parseAdminEmailMap(raw) {
-  if (!raw || !raw.trim()) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 const PLACEHOLDER_JWT_SECRETS = new Set([
   'change-this-in-production-min-32-characters',
   'replace-with-strong-random-jwt-secret-min-32-chars',
@@ -185,6 +176,65 @@ function isPlaceholderOrWeakSecret(secret) {
     return true;
   }
   return false;
+}
+
+const WEAK_OR_PLACEHOLDER_ADMIN_SECRETS = new Set([
+  'admin',
+  'admin123',
+  'admin1234',
+  'admin12345',
+  'secret',
+  'secret123',
+  'password',
+  'password123',
+  'changeme',
+  '12345678',
+  '1234567890',
+  'your-admin-secret',
+  'your-secret-code',
+  'dcp-admin-dev-2026!',
+  'example-admin-secret',
+]);
+
+export function getAdminSecretConfigError(sourceEnv = {}) {
+  const raw = sourceEnv?.ADMIN_SECRET_CODE;
+  const minLength = sourceEnv?.NODE_ENV === 'production' ? 12 : 8;
+  const validationErr = getPasswordValidationError(raw, {
+    label: 'ADMIN_SECRET_CODE',
+    minLength,
+  });
+  if (validationErr) {
+    return validationErr;
+  }
+
+  const normalized = String(raw).trim().toLowerCase();
+  if (
+    WEAK_OR_PLACEHOLDER_ADMIN_SECRETS.has(normalized) ||
+    isPlaceholderOrWeakSecret(raw)
+  ) {
+    return 'ADMIN_SECRET_CODE cannot use a weak, repeated, or placeholder value';
+  }
+
+  return null;
+}
+
+export function assertValidAdminSecretConfig(sourceEnv = {}) {
+  const errMsg = getAdminSecretConfigError(sourceEnv);
+  if (errMsg) {
+    throw new Error(`Invalid Admin authentication configuration: ${errMsg}`);
+  }
+}
+
+export function validateBackendApiStartupConfig(appEnv = env) {
+  if (appEnv.NODE_ENV === 'production') {
+    if (appEnv.IS_DEFAULT_JWT_SECRET) {
+      throw new Error(
+        'Refusing to start in production with a default/placeholder JWT_SECRET.'
+      );
+    }
+    assertSafeProductionUrls(appEnv);
+  }
+  assertValidAdminSecretConfig(appEnv);
 }
 
 export function isWeakDbPassword(password) {
@@ -511,6 +561,7 @@ export function loadEnv(source = process.env) {
     FRONTEND_URL: frontendUrl,
     CORS_ORIGIN: corsOriginRaw,
     JWT_SECRET: jwtSecret,
+    ADMIN_SECRET_CODE: data.ADMIN_SECRET_CODE,
     JWT_EXPIRES_IN: jwtExpiresIn,
     JWT_EXPIRES_SECONDS: jwtExpiresSeconds,
     JWT_COOKIE_MAX_AGE_MS: jwtCookieMaxAgeMs,
@@ -523,7 +574,6 @@ export function loadEnv(source = process.env) {
     HAS_R2_CONFIG: hasR2Config,
     STORAGE_DRIVER: storageDriver,
     RUN_WORKERS_IN_PROCESS: runWorkersInProcess,
-    ADMIN_EMAIL_MAP_PARSED: parseAdminEmailMap(data.ADMIN_EMAIL_MAP),
     CORS_ORIGINS: corsOrigins,
     MAX_UPLOAD_SIZE_BYTES: Math.floor(data.MAX_UPLOAD_SIZE_MB * 1024 * 1024),
   };

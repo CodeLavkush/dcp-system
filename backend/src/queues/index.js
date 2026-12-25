@@ -70,10 +70,9 @@ export async function enqueueEmailJob(type, payload) {
 /**
  * Schedule sequential middle-level (after D seconds) and top-level (after 2*D seconds) escalations.
  * @param {string} issueId
- * @param {string} adminId
  * @param {number} durationSeconds
  */
-export async function scheduleEscalationJobs(issueId, adminId, durationSeconds) {
+export async function scheduleEscalationJobs(issueId, durationSeconds) {
   const seconds = Number(durationSeconds);
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return { scheduled: false, reason: 'NO_VALID_DURATION' };
@@ -82,7 +81,6 @@ export async function scheduleEscalationJobs(issueId, adminId, durationSeconds) 
   if (!isRedisReady()) {
     logger.warn('Skipping BullMQ escalation scheduling because Redis is not connected', {
       issueId,
-      adminId,
       durationSeconds: seconds,
     });
     return { scheduled: false, reason: 'REDIS_UNAVAILABLE' };
@@ -98,19 +96,18 @@ export async function scheduleEscalationJobs(issueId, adminId, durationSeconds) 
 
     await queue.add(
       'escalate-middle',
-      { issueId, adminId, level: ESCALATION_LEVELS.MIDDLE },
+      { issueId, level: ESCALATION_LEVELS.MIDDLE },
       { jobId: middleJobId, delay: delayMiddleMs }
     );
 
     await queue.add(
       'escalate-top',
-      { issueId, adminId, level: ESCALATION_LEVELS.TOP },
+      { issueId, level: ESCALATION_LEVELS.TOP },
       { jobId: topJobId, delay: delayTopMs }
     );
 
     logger.info('Scheduled sequential escalation jobs', {
       issueId,
-      adminId,
       middleDelayMs: delayMiddleMs,
       topDelayMs: delayTopMs,
     });
@@ -124,7 +121,6 @@ export async function scheduleEscalationJobs(issueId, adminId, durationSeconds) 
   } catch (err) {
     logger.error('Failed to schedule BullMQ escalation jobs', {
       issueId,
-      adminId,
       error: err.message,
     });
     return { scheduled: false, reason: 'QUEUE_ERROR' };

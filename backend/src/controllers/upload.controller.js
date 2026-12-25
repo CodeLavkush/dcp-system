@@ -108,7 +108,6 @@ export async function uploadIssueImage(req, res) {
   if (issueId) {
     existingIssue = await db.issue.findUnique({
       where: { id: issueId },
-      include: { room: { select: { admin_id: true } } },
     });
     if (!existingIssue) {
       throw new ApiError(404, 'Complaint not found for image attachment');
@@ -117,9 +116,7 @@ export async function uploadIssueImage(req, res) {
     const isOwnerStudent =
       req.user.role === USER_ROLES.STUDENT &&
       existingIssue.student_id === req.user.id;
-    const isOwnerAdmin =
-      req.user.role === USER_ROLES.ADMIN &&
-      existingIssue.room?.admin_id === req.user.id;
+    const isOwnerAdmin = req.user.role === USER_ROLES.ADMIN;
 
     if (!isOwnerStudent && !isOwnerAdmin) {
       throw new ApiError(
@@ -328,7 +325,6 @@ async function assertCanAccessUploadedImage(
 
   const issue = await db.issue.findUnique({
     where: { id: uploadMeta.issueId },
-    include: { room: { select: { admin_id: true } } },
   });
   if (!issue) {
     throw new ApiError(404, 'Uploaded image not found');
@@ -361,12 +357,6 @@ async function assertCanAccessUploadedImage(
   }
 
   if (req.user.role === USER_ROLES.ADMIN) {
-    if (issue.room?.admin_id !== req.user.id) {
-      throw new ApiError(
-        403,
-        'You are not authorized to access images for another admin room complaint'
-      );
-    }
     if (issue.admin_deleted_at) {
       throw new ApiError(404, 'Uploaded image not found');
     }

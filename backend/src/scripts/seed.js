@@ -1,34 +1,18 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { connectDB, disconnectDB, prisma } from '../db/index.js';
-import { hashSecret, verifySecret } from '../utils/password.js';
-
-async function findOrCreateDevAdmin(secretCode) {
-  const admins = await prisma.admin.findMany();
-  for (const admin of admins) {
-    if (await verifySecret(secretCode, admin.secret_code)) {
-      return admin;
-    }
-  }
-  const hashed = await hashSecret(secretCode);
-  return prisma.admin.create({
-    data: { secret_code: hashed },
-  });
-}
+import { hashSecret } from '../utils/password.js';
 
 export async function runSeed() {
-  const adminSecret = process.env.SEED_ADMIN_SECRET || 'DCP-Admin-Dev-2026!';
-  const admin = await findOrCreateDevAdmin(adminSecret);
-
   await prisma.escalation_config.upsert({
-    where: { admin_id: admin.id },
+    where: { singleton_key: 1 },
     update: {
       middle_level: process.env.SEED_MIDDLE_EMAIL || 'hod@example.com',
       top_level: process.env.SEED_TOP_EMAIL || 'principal@example.com',
       issue_duration: BigInt(Number(process.env.SEED_ISSUE_DURATION || 86400)),
     },
     create: {
-      admin_id: admin.id,
+      singleton_key: 1,
       middle_level: process.env.SEED_MIDDLE_EMAIL || 'hod@example.com',
       top_level: process.env.SEED_TOP_EMAIL || 'principal@example.com',
       issue_duration: BigInt(Number(process.env.SEED_ISSUE_DURATION || 86400)),
@@ -43,7 +27,6 @@ export async function runSeed() {
     where: { email: 'electrician@dcp.local' },
     update: {},
     create: {
-      admin_id: admin.id,
       first_name: 'Ramesh',
       last_name: 'Verma',
       email: 'electrician@dcp.local',
@@ -56,7 +39,6 @@ export async function runSeed() {
     where: { email: 'technician@dcp.local' },
     update: {},
     create: {
-      admin_id: admin.id,
       first_name: 'Suresh',
       last_name: 'Nair',
       email: 'technician@dcp.local',
@@ -65,15 +47,12 @@ export async function runSeed() {
     },
   });
 
-  const existingRooms = await prisma.room.findMany({
-    where: { admin_id: admin.id },
-  });
+  const existingRooms = await prisma.room.count();
 
-  if (existingRooms.length === 0) {
+  if (existingRooms === 0) {
     await prisma.room.createMany({
       data: [
         {
-          admin_id: admin.id,
           room_no: 101,
           room_type: 'CLASSROOM',
           floor_no: 1,
@@ -81,7 +60,6 @@ export async function runSeed() {
           worker_id: [worker1.id, worker2.id],
         },
         {
-          admin_id: admin.id,
           room_no: 204,
           room_type: 'LAB',
           floor_no: 2,
@@ -111,7 +89,7 @@ export async function runSeed() {
   });
 
   console.log('Development seed completed.');
-  console.log(`Admin ID: ${admin.id}`);
+  console.log('Admin authentication is controlled via ADMIN_SECRET_CODE in backend/.env');
   console.log('Seeded Student: student@dcp.local');
   console.log('Seeded Workers: electrician@dcp.local, technician@dcp.local');
 }

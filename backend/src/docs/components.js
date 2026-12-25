@@ -93,7 +93,6 @@ export const components = {
       type: 'object',
       properties: {
         id: { type: 'string', format: 'uuid' },
-        adminId: { type: 'string', format: 'uuid' },
         firstName: { type: 'string', example: 'Ramesh' },
         lastName: { type: 'string', example: 'Kumar' },
         email: { type: 'string', format: 'email', example: 'ramesh@college.edu' },
@@ -103,7 +102,7 @@ export const components = {
     AdminUser: {
       type: 'object',
       properties: {
-        id: { type: 'string', format: 'uuid' },
+        id: { type: 'string', example: 'admin' },
         role: { type: 'string', example: 'ADMIN' },
       },
     },
@@ -112,7 +111,6 @@ export const components = {
       type: 'object',
       properties: {
         id: { type: 'string', format: 'uuid' },
-        adminId: { type: 'string', format: 'uuid' },
         roomNo: { type: 'integer', nullable: true, example: 204 },
         roomType: { $ref: '#/components/schemas/ROOM_TYPES' },
         floorNo: { type: 'integer', example: 2 },
@@ -206,7 +204,6 @@ export const components = {
       nullable: true,
       properties: {
         id: { type: 'string', format: 'uuid' },
-        adminId: { type: 'string', format: 'uuid' },
         middleLevel: { type: 'string', format: 'email', example: 'hod@example.com' },
         topLevel: { type: 'string', format: 'email', example: 'principal@example.com' },
         issueDuration: {
@@ -244,11 +241,10 @@ export const components = {
       type: 'object',
       required: ['secretCode'],
       properties: {
-        secretCode: { type: 'string', format: 'password', example: 'DCP-ADMIN-SECRET' },
-        adminId: {
+        secretCode: {
           type: 'string',
-          format: 'uuid',
-          description: 'Optional Admin UUID when multiple admin accounts exist.',
+          format: 'password',
+          example: 'ReplaceWithYourConfiguredSecret',
         },
       },
     },

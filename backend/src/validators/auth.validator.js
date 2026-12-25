@@ -101,5 +101,4 @@ export const emailPasswordLoginSchema = z.object({
 
 export const adminLoginSchema = z.object({
   secretCode: loginSecretSchema('Admin secret code'),
-  adminId: z.string().uuid('Invalid adminId UUID').optional(),
 });

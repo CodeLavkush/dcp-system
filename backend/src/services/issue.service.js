@@ -2,6 +2,7 @@ import env from '../config/env.js';
 import prismaClient from '../db/index.js';
 import ApiError from '../utils/ApiError.js';
 import {
+  SINGLETON_ADMIN_ID,
   USER_ROLES,
   WORKFLOW_STATES,
 } from '../utils/constants.js';
@@ -222,7 +223,7 @@ async function softDeleteIssueForActor(
       ? { student_id: actorId }
       : actorRole === USER_ROLES.WORKER
         ? { worker_id: actorId }
-        : { room: { admin_id: actorId } };
+        : {};
 
   return db.$transaction(async (tx) => {
     const updateResult = await tx.issue.updateMany({
@@ -373,9 +374,9 @@ async function resolveIssueInternal(
 export async function listRooms(query = {}, deps = {}) {
   const { db } = getIssueDependencies(deps);
   const { page, limit, skip } = parsePagination(query);
+  const isAdminView = Boolean(query.isAdminView);
 
   const where = {
-    ...(query.adminId ? { admin_id: query.adminId } : {}),
     ...(query.roomType ? { room_type: query.roomType } : {}),
     ...(query.buildingType ? { building_type: query.buildingType } : {}),
     ...(query.floorNo !== undefined ? { floor_no: query.floorNo } : {}),
@@ -394,7 +395,7 @@ export async function listRooms(query = {}, deps = {}) {
 
   return {
     items: rooms.map((room) =>
-      formatRoom(room, undefined, { publicOnly: !query.adminId })
+      formatRoom(room, undefined, { publicOnly: !isAdminView })
     ),
     pagination: buildPaginationMeta(total, page, limit),
   };
@@ -417,27 +418,24 @@ export async function getRoomWorkers(roomId, optionsOrDeps = {}, deps = {}) {
   if (!room) {
     throw new ApiError(404, 'Room not found');
   }
-  if (options.adminId && room.admin_id !== options.adminId) {
-    throw new ApiError(403, 'You are not authorized to access this room');
-  }
 
+  const isAdminView = Boolean(options.isAdminView);
   const workerIds = Array.isArray(room.worker_id) ? room.worker_id : [];
   const workers =
     workerIds.length > 0
       ? await db.worker.findMany({
           where: {
             id: { in: workerIds },
-            admin_id: room.admin_id,
           },
-          select: options.adminId ? WORKER_SAFE_SELECT : WORKER_PUBLIC_SELECT,
+          select: isAdminView ? WORKER_SAFE_SELECT : WORKER_PUBLIC_SELECT,
           orderBy: [{ first_name: 'asc' }, { last_name: 'asc' }],
         })
       : [];
 
   return {
-    room: formatRoom(room, undefined, { publicOnly: !options.adminId }),
+    room: formatRoom(room, undefined, { publicOnly: !isAdminView }),
     workers: workers.map((w) =>
-      formatWorker(w, { publicOnly: !options.adminId })
+      formatWorker(w, { publicOnly: !isAdminView })
     ),
     hasAvailableWorkers: workers.length > 0,
   };
@@ -485,16 +483,14 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
     }
   }
 
-  const room = await db.room.findUnique({
-    where: { id: payload.roomId },
-    include: {
-      admin: {
-        include: {
-          escalation_config: true,
-        },
-      },
-    },
-  });
+  const [room, escalationConfig] = await Promise.all([
+    db.room.findUnique({
+      where: { id: payload.roomId },
+    }),
+    db.escalation_config.findUnique({
+      where: { singleton_key: 1 },
+    }),
+  ]);
 
   if (!room) {
     throw new ApiError(404, 'Selected room not found');
@@ -506,7 +502,6 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
       ? await db.worker.findMany({
           where: {
             id: { in: roomWorkerIds },
-            admin_id: room.admin_id,
           },
           select: WORKER_SAFE_SELECT,
         })
@@ -562,8 +557,8 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
   });
 
   let boundUpload = null;
-  const escalationDuration = room.admin?.escalation_config?.issue_duration
-    ? Number(room.admin.escalation_config.issue_duration)
+  const escalationDuration = escalationConfig?.issue_duration
+    ? Number(escalationConfig.issue_duration)
     : null;
   const timerMeta = buildIssueTimer(escalationDuration);
   let escalationSchedule = { scheduled: false, reason: 'NOT_CONFIGURED' };
@@ -654,7 +649,6 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
     if (escalationDuration && escalationDuration > 0) {
       escalationSchedule = await queues.scheduleEscalationJobs(
         createdIssue.id,
-        room.admin_id,
         escalationDuration
       );
       if (appEnv?.NODE_ENV === 'production' && !escalationSchedule?.scheduled) {
@@ -708,8 +702,7 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
   } else {
     await queues.enqueueEmailJob('NO_WORKER_AVAILABLE_ADMIN', {
       issueId: createdIssue.id,
-      adminId: room.admin_id,
-      recipientEmail: room.admin?.escalation_config?.middle_level || null,
+      recipientEmail: escalationConfig?.middle_level || null,
       title: createdIssue.title,
       description: createdIssue.desc,
       roomLabel,
@@ -1013,7 +1006,6 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     where: { id: workerId },
     select: {
       id: true,
-      admin_id: true,
     },
   });
   if (!worker) {
@@ -1046,13 +1038,12 @@ export async function getWorkerDashboard(workerId, deps = {}) {
     }),
     db.room.findMany({
       where: {
-        admin_id: worker.admin_id,
         worker_id: { has: workerId },
       },
       orderBy: [{ building_type: 'asc' }, { floor_no: 'asc' }, { room_no: 'asc' }],
     }),
     db.escalation_config.findUnique({
-      where: { admin_id: worker.admin_id },
+      where: { singleton_key: 1 },
     }),
   ]);
 
@@ -1377,12 +1368,11 @@ export async function rejectWorkerIssue(workerId, issueId, payload, deps = {}) {
   );
 
   const escalationConfig = await db.escalation_config.findUnique({
-    where: { admin_id: updated.room.admin_id },
+    where: { singleton_key: 1 },
   });
 
   await queues.enqueueEmailJob('WORKER_REJECTED_ADMIN', {
     issueId: updated.id,
-    adminId: updated.room.admin_id,
     recipientEmail: escalationConfig?.middle_level || null,
     title: updated.title,
     description: updated.desc,
@@ -1502,11 +1492,11 @@ export async function deleteWorkerIssue(workerId, issueId, deps = {}) {
 // ADMIN COMPLAINT & DASHBOARD OPERATIONS
 // ============================================================================
 
-export async function getAdminDashboard(adminId, deps = {}) {
+export async function getAdminDashboard(deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
   const appEnv = deps.env || env;
 
-  const issueScope = { room: { admin_id: adminId }, admin_deleted_at: null };
+  const issueScope = { admin_deleted_at: null };
 
   const [
     totalIssues,
@@ -1526,9 +1516,9 @@ export async function getAdminDashboard(adminId, deps = {}) {
     db.issue.count({
       where: { ...issueScope, status: 'REVIEW', worker_id: null },
     }),
-    db.worker.count({ where: { admin_id: adminId } }),
-    db.room.count({ where: { admin_id: adminId } }),
-    db.escalation_config.findUnique({ where: { admin_id: adminId } }),
+    db.worker.count(),
+    db.room.count(),
+    db.escalation_config.findUnique({ where: { singleton_key: 1 } }),
     db.issue.findMany({
       where: { ...issueScope, status: 'REVIEW' },
       orderBy: ISSUE_NEWEST_ORDER,
@@ -1572,13 +1562,12 @@ export async function getAdminDashboard(adminId, deps = {}) {
   };
 }
 
-export async function listAdminIssues(adminId, query = {}, deps = {}) {
+export async function listAdminIssues(query = {}, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
   const appEnv = deps.env || env;
   const { page, limit, skip } = parsePagination(query);
 
   const where = {
-    room: { admin_id: adminId },
     admin_deleted_at: null,
     ...(query.status ? { status: query.status } : {}),
     ...(query.unassignedOnly ? { worker_id: null } : {}),
@@ -1635,7 +1624,6 @@ export async function listAdminIssues(adminId, query = {}, deps = {}) {
 
 async function getAdminOwnedIssue(
   db,
-  adminId,
   issueId,
   { includeDeleted = false } = {}
 ) {
@@ -1651,19 +1639,16 @@ async function getAdminOwnedIssue(
   if (!issue) {
     throw new ApiError(404, 'Complaint not found');
   }
-  if (issue.room?.admin_id !== adminId) {
-    throw new ApiError(403, 'You are not authorized to access this complaint');
-  }
   if (!includeDeleted && issue.admin_deleted_at) {
     throw new ApiError(404, 'Complaint not found');
   }
   return issue;
 }
 
-export async function getAdminIssueById(adminId, issueId, deps = {}) {
+export async function getAdminIssueById(issueId, deps = {}) {
   const { db, metadata } = getIssueDependencies(deps);
   const appEnv = deps.env || env;
-  const issue = await getAdminOwnedIssue(db, adminId, issueId);
+  const issue = await getAdminOwnedIssue(db, issueId);
 
   const [meta, history] = await Promise.all([
     metadata.getIssueMetadata(issueId, { env: appEnv }),
@@ -1676,26 +1661,26 @@ export async function getAdminIssueById(adminId, issueId, deps = {}) {
   };
 }
 
-export async function resolveAdminIssue(adminId, issueId, payload = {}, deps = {}) {
+export async function resolveAdminIssue(issueId, payload = {}, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
   const appEnv = deps.env || env;
-  const issue = await getAdminOwnedIssue(db, adminId, issueId);
+  const issue = await getAdminOwnedIssue(db, issueId);
 
   return resolveIssueInternal(
     {
       issue,
       actorRole: USER_ROLES.ADMIN,
-      actorId: adminId,
+      actorId: SINGLETON_ADMIN_ID,
       resolutionNote: payload.resolutionNote,
     },
     { db, metadata, queues, env: appEnv }
   );
 }
 
-export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
+export async function rejectAdminIssue(issueId, payload, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
   const appEnv = deps.env || env;
-  const issue = await getAdminOwnedIssue(db, adminId, issueId);
+  const issue = await getAdminOwnedIssue(db, issueId);
 
   if (issue.status !== 'REVIEW') {
     throw new ApiError(
@@ -1752,7 +1737,7 @@ export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
     {
       type: 'ADMIN_REJECTED',
       actorRole: USER_ROLES.ADMIN,
-      actorId: adminId,
+      actorId: SINGLETON_ADMIN_ID,
       message: 'Admin closed/rejected complaint',
       details: {
         reason: payload.reason,
@@ -1767,9 +1752,9 @@ export async function rejectAdminIssue(adminId, issueId, payload, deps = {}) {
   });
 }
 
-export async function deleteAdminIssue(adminId, issueId, deps = {}) {
+export async function deleteAdminIssue(issueId, deps = {}) {
   const { db } = getIssueDependencies(deps);
-  const issue = await getAdminOwnedIssue(db, adminId, issueId, {
+  const issue = await getAdminOwnedIssue(db, issueId, {
     includeDeleted: true,
   });
 
@@ -1777,7 +1762,7 @@ export async function deleteAdminIssue(adminId, issueId, deps = {}) {
     {
       issue,
       actorRole: USER_ROLES.ADMIN,
-      actorId: adminId,
+      actorId: SINGLETON_ADMIN_ID,
       deletedAtField: 'admin_deleted_at',
     },
     { db }

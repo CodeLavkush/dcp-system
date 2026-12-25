@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeProductionDbCredentials } from '../config/env.js';
 import { connectDB, disconnectDB, prisma } from '../db/index.js';
 import { resolveDatabaseUrl } from '../utils/databaseUrl.js';
-import { hashSecret } from '../utils/password.js';
 import { runSeed } from './seed.js';
 
 export function resolveInitDbConfig(sourceEnv = process.env) {
@@ -28,7 +27,6 @@ export function resolveInitDbConfig(sourceEnv = process.env) {
   return {
     isProduction,
     shouldSeed: isProduction ? seedOnEmpty && allowProductionSeed : seedOnEmpty,
-    adminSecretCode: sourceEnv.ADMIN_SECRET_CODE || '',
   };
 }
 
@@ -37,9 +35,15 @@ export async function initDatabase(sourceEnv = process.env, deps = {}) {
   const seedFn = deps.runSeed || runSeed;
   const config = resolveInitDbConfig(sourceEnv);
 
-  const existingAdmins = await db.admin.count();
-  if (existingAdmins > 0) {
-    return { action: 'skipped_existing_admin', existingAdmins };
+  const [studentCount, workerCount, roomCount] = await Promise.all([
+    db.student.count(),
+    db.worker.count(),
+    db.room.count(),
+  ]);
+  const existingRecords = studentCount + workerCount + roomCount;
+
+  if (existingRecords > 0) {
+    return { action: 'skipped_existing_data', existingRecords };
   }
 
   if (config.shouldSeed) {
@@ -47,30 +51,20 @@ export async function initDatabase(sourceEnv = process.env, deps = {}) {
     return { action: 'seeded_demo_data' };
   }
 
-  const trimmedSecret = config.adminSecretCode.trim();
-  if (trimmedSecret.length >= 8) {
-    const hashed = await hashSecret(trimmedSecret, {
-      label: 'ADMIN_SECRET_CODE',
-      minLength: 8,
-    });
-    const admin = await db.admin.create({ data: { secret_code: hashed } });
-    return { action: 'provisioned_admin', adminId: admin.id };
-  }
-
-  return { action: 'no_seed_no_admin' };
+  return { action: 'schema_ready_no_seed' };
 }
 
 async function main() {
   await connectDB();
   const result = await initDatabase(process.env);
-  if (result.action === 'skipped_existing_admin') {
-    console.log('Database already initialized; skipping seed.');
+  if (result.action === 'skipped_existing_data') {
+    console.log('Database already contains data; skipping seed.');
   } else if (result.action === 'seeded_demo_data') {
     console.log('Empty database detected; initial demo seed completed.');
-  } else if (result.action === 'provisioned_admin') {
-    console.log(`Initial Admin provisioned. Admin ID: ${result.adminId}`);
   } else {
-    console.log('Database schema ready; no initial seed requested.');
+    console.log(
+      'Database schema ready; no initial seed requested (Admin authenticates via ADMIN_SECRET_CODE).'
+    );
   }
 }
 

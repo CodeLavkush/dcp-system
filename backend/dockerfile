@@ -22,7 +22,7 @@ FROM full-deps AS db-init
 COPY src ./src
 COPY docs ./docs
 
-CMD ["sh", "-c", "pnpm exec prisma db push && node src/scripts/initDb.js"]
+CMD ["sh", "-c", "pnpm exec prisma migrate deploy && node src/scripts/initDb.js"]
 
 
 # Install production dependencies only

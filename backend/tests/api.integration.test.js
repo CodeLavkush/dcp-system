@@ -11,8 +11,10 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import {
   assertSafeProductionUrls,
+  assertValidAdminSecretConfig,
   env as moduleEnv,
   loadEnv,
+  validateBackendApiStartupConfig,
 } from '../src/config/env.js';
 import { getBullMQConnectionOptions } from '../src/config/redis.js';
 import {
@@ -140,48 +142,47 @@ function createTestServices(mockPrisma, spyQueues, overrides = {}) {
           ...deps,
           ...callDeps,
         }),
-      getAdminDashboard: (adminId, callDeps = {}) =>
-        issueService.getAdminDashboard(adminId, { ...deps, ...callDeps }),
-      listAdminIssues: (adminId, q, callDeps = {}) =>
-        issueService.listAdminIssues(adminId, q, { ...deps, ...callDeps }),
-      getAdminIssueById: (adminId, issueId, callDeps = {}) =>
-        issueService.getAdminIssueById(adminId, issueId, {
+      getAdminDashboard: (callDeps = {}) =>
+        issueService.getAdminDashboard({ ...deps, ...callDeps }),
+      listAdminIssues: (q, callDeps = {}) =>
+        issueService.listAdminIssues(q, { ...deps, ...callDeps }),
+      getAdminIssueById: (issueId, callDeps = {}) =>
+        issueService.getAdminIssueById(issueId, {
           ...deps,
           ...callDeps,
         }),
-      resolveAdminIssue: (adminId, issueId, p, callDeps = {}) =>
-        issueService.resolveAdminIssue(adminId, issueId, p, {
+      resolveAdminIssue: (issueId, p, callDeps = {}) =>
+        issueService.resolveAdminIssue(issueId, p, {
           ...deps,
           ...callDeps,
         }),
-      rejectAdminIssue: (adminId, issueId, p, callDeps = {}) =>
-        issueService.rejectAdminIssue(adminId, issueId, p, {
+      rejectAdminIssue: (issueId, p, callDeps = {}) =>
+        issueService.rejectAdminIssue(issueId, p, {
           ...deps,
           ...callDeps,
         }),
-      deleteAdminIssue: (adminId, issueId, callDeps = {}) =>
-        issueService.deleteAdminIssue(adminId, issueId, {
+      deleteAdminIssue: (issueId, callDeps = {}) =>
+        issueService.deleteAdminIssue(issueId, {
           ...deps,
           ...callDeps,
         }),
     },
     admin: {
-      listAdminWorkers: (adminId) => adminService.listAdminWorkers(adminId, deps),
-      createWorker: (adminId, p) => adminService.createWorker(adminId, p, deps),
-      updateWorker: (adminId, wId, p, callDeps = {}) =>
-        adminService.updateWorker(adminId, wId, p, { ...deps, ...callDeps }),
-      deleteWorker: (adminId, wId, callDeps = {}) =>
-        adminService.deleteWorker(adminId, wId, { ...deps, ...callDeps }),
-      listAdminRooms: (adminId) => adminService.listAdminRooms(adminId, deps),
-      createRoom: (adminId, p) => adminService.createRoom(adminId, p, deps),
-      updateRoom: (adminId, rId, p) => adminService.updateRoom(adminId, rId, p, deps),
-      deleteRoom: (adminId, rId) => adminService.deleteRoom(adminId, rId, deps),
-      setRoomWorkers: (adminId, rId, ids) =>
-        adminService.setRoomWorkers(adminId, rId, ids, deps),
-      getEscalationConfig: (adminId) =>
-        adminService.getEscalationConfig(adminId, deps),
-      upsertEscalationConfig: (adminId, p) =>
-        adminService.upsertEscalationConfig(adminId, p, deps),
+      listAdminWorkers: () => adminService.listAdminWorkers(deps),
+      createWorker: (p) => adminService.createWorker(p, deps),
+      updateWorker: (wId, p, callDeps = {}) =>
+        adminService.updateWorker(wId, p, { ...deps, ...callDeps }),
+      deleteWorker: (wId, callDeps = {}) =>
+        adminService.deleteWorker(wId, { ...deps, ...callDeps }),
+      listAdminRooms: () => adminService.listAdminRooms(deps),
+      createRoom: (p) => adminService.createRoom(p, deps),
+      updateRoom: (rId, p) => adminService.updateRoom(rId, p, deps),
+      deleteRoom: (rId) => adminService.deleteRoom(rId, deps),
+      setRoomWorkers: (rId, ids) =>
+        adminService.setRoomWorkers(rId, ids, deps),
+      getEscalationConfig: () => adminService.getEscalationConfig(deps),
+      upsertEscalationConfig: (p) =>
+        adminService.upsertEscalationConfig(p, deps),
     },
   };
 }
@@ -191,7 +192,7 @@ describe('DCP Backend API Integration Tests', () => {
   let spyQueues;
   let app;
   let adminSecret;
-  let secondAdmin;
+  let testEnv;
   const createdUploadFiles = [];
 
   beforeEach(async () => {
@@ -207,8 +208,8 @@ describe('DCP Backend API Integration Tests', () => {
         spyQueues.emailJobs.push({ type, payload });
         return `email-${spyQueues.emailJobs.length}`;
       },
-      scheduleEscalationJobs: async (issueId, adminId, durationSeconds) => {
-        spyQueues.scheduledEscalations.push({ issueId, adminId, durationSeconds });
+      scheduleEscalationJobs: async (issueId, durationSeconds) => {
+        spyQueues.scheduledEscalations.push({ issueId, durationSeconds });
         return {
           scheduled: true,
           middleJobId: `escalate-${issueId}-middle`,
@@ -223,18 +224,12 @@ describe('DCP Backend API Integration Tests', () => {
     };
 
     adminSecret = 'SuperSecretAdmin2026!';
-    await mockPrisma.admin.create({
-      data: {
-        secret_code: await hashSecret(adminSecret),
-      },
-    });
-    secondAdmin = await mockPrisma.admin.create({
-      data: {
-        secret_code: await hashSecret('OtherAdminSecret2026!'),
-      },
-    });
+    testEnv = { ...moduleEnv, ADMIN_SECRET_CODE: adminSecret };
 
-    app = createApp({ services: createTestServices(mockPrisma, spyQueues) });
+    app = createApp({
+      env: testEnv,
+      services: createTestServices(mockPrisma, spyQueues),
+    });
   });
 
   afterEach(async () => {
@@ -355,18 +350,7 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(workerCreate.status, 201);
     const workerId = workerCreate.body.data.worker.id;
 
-    // Cross-admin worker assignment must be rejected
-    const otherWorker = await mockPrisma.worker.create({
-      data: {
-        admin_id: secondAdmin.id,
-        first_name: 'External',
-        last_name: 'Worker',
-        email: 'ext@college.edu',
-        password: await hashSecret('External123!'),
-        role: 'PLUMBER',
-      },
-    });
-
+    // Non-existent worker assignment must be rejected
     const badRoom = await request(app)
       .post('/api/v1/admin/rooms')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -375,7 +359,7 @@ describe('DCP Backend API Integration Tests', () => {
         roomType: 'CLASSROOM',
         floorNo: 1,
         buildingType: 'NEW',
-        workerIds: [otherWorker.id],
+        workerIds: ['00000000-0000-4000-8000-000000000999'],
       });
     assert.equal(badRoom.status, 400);
 
@@ -705,6 +689,7 @@ describe('DCP Backend API Integration Tests', () => {
 
     // 1. Admin-gated Swagger mode blocks unauthenticated, student, and worker requests
     const protectedApp = createApp({
+      env: testEnv,
       swaggerAccess: 'admin',
       services: createTestServices(mockPrisma, spyQueues),
     });
@@ -1202,24 +1187,10 @@ describe('DCP Backend API Integration Tests', () => {
 
     // Top-level escalation (TOP sent, top deadline elapsed, or both MIDDLE and TOP triggered):
     // - Admin Resolve must stay blocked (400)
-    // - Wrong Admin tenant (403) and invalid rejection reasons (400) must be rejected
+    // - Invalid rejection reasons (400) must be rejected
     // - Admin Reject with valid reason must succeed (200), preserve escalation flags,
     //   stop timer, cancel jobs, record ADMIN_REJECTED history, block re-rejection (400),
     //   and remain soft-deletable.
-    const admin2Login = await request(app)
-      .post('/api/v1/auth/admin/login')
-      .send({ secretCode: 'OtherAdminSecret2026!' });
-    const admin2Token = admin2Login.body.data.accessToken;
-
-    assert.equal(
-      (
-        await request(app)
-          .patch(`/api/v1/admin/issues/${escTopId}/reject`)
-          .set('Authorization', `Bearer ${admin2Token}`)
-          .send({ reason: 'Unauthorized cross-tenant rejection' })
-      ).status,
-      403
-    );
     assert.equal(
       (
         await request(app)
@@ -1605,11 +1576,6 @@ describe('DCP Backend API Integration Tests', () => {
       .send({ secretCode: adminSecret });
     const admin1Token = admin1Login.body.data.accessToken;
 
-    const admin2Login = await request(app)
-      .post('/api/v1/auth/admin/login')
-      .send({ secretCode: 'OtherAdminSecret2026!' });
-    const admin2Token = admin2Login.body.data.accessToken;
-
     const w1Res = await request(app)
       .post('/api/v1/admin/workers')
       .set('Authorization', `Bearer ${admin1Token}`)
@@ -1758,14 +1724,6 @@ describe('DCP Backend API Integration Tests', () => {
         await request(app)
           .delete(`/api/v1/worker/issues/${resolvedId}`)
           .set('Authorization', `Bearer ${w2Token}`)
-      ).status,
-      403
-    );
-    assert.equal(
-      (
-        await request(app)
-          .delete(`/api/v1/admin/issues/${resolvedId}`)
-          .set('Authorization', `Bearer ${admin2Token}`)
       ).status,
       403
     );
@@ -2395,6 +2353,7 @@ describe('DCP Backend API Integration Tests', () => {
     const httpsDefaultEnv = loadEnv({
       NODE_ENV: 'production',
       JWT_SECRET: 'strong-production-secret-32-chars-ok',
+      ADMIN_SECRET_CODE: adminSecret,
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://portal.example.edu',
       CORS_ORIGIN: 'https://portal.example.edu',
@@ -2418,6 +2377,7 @@ describe('DCP Backend API Integration Tests', () => {
     const httpsNoneEnv = loadEnv({
       NODE_ENV: 'production',
       JWT_SECRET: 'strong-production-secret-32-chars-ok',
+      ADMIN_SECRET_CODE: adminSecret,
       APP_URL: 'https://api.example.edu',
       FRONTEND_URL: 'https://portal.example.edu',
       CORS_ORIGIN: 'https://portal.example.edu',
@@ -2588,9 +2548,9 @@ describe('DCP Backend API Integration Tests', () => {
     const rawProdDb = createMockPrisma();
     const prodDb = {
       ...rawProdDb,
-      admin: {
-        ...rawProdDb.admin,
-        count: async () => (await rawProdDb.admin.findMany()).length,
+      student: {
+        ...rawProdDb.student,
+        count: async () => rawProdDb._store.students.length,
       },
     };
     await assert.rejects(
@@ -2607,16 +2567,29 @@ describe('DCP Backend API Integration Tests', () => {
     );
     assert.equal(seedCalls, 0);
 
-    const prodProvision = await initDatabase(
+    const prodNoSeed = await initDatabase(
       {
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
         SEED_ON_EMPTY: 'false',
-        ADMIN_SECRET_CODE: 'StrongProdAdmin!2026',
       },
       { prisma: prodDb, runSeed: async () => { seedCalls += 1; } }
     );
-    assert.equal(prodProvision.action, 'provisioned_admin');
+    assert.equal(prodNoSeed.action, 'schema_ready_no_seed');
+    assert.equal(seedCalls, 0);
+
+    await prodDb.room.create({
+      data: { room_no: 101, room_type: 'CLASSROOM', floor_no: 1 },
+    });
+    const prodSkipped = await initDatabase(
+      {
+        NODE_ENV: 'development',
+        DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/dcp_system',
+        SEED_ON_EMPTY: 'true',
+      },
+      { prisma: prodDb, runSeed: async () => { seedCalls += 1; } }
+    );
+    assert.equal(prodSkipped.action, 'skipped_existing_data');
     assert.equal(seedCalls, 0);
 
     const prodExplicitOptIn = resolveInitDbConfig({
@@ -3053,19 +3026,11 @@ describe('DCP Backend API Integration Tests', () => {
   });
 
   it('enforces Priority 2 upload ownership, authenticated image access, issue-to-image binding, and consistent upload size/magic-byte limits', async () => {
-    // 1. Setup 2 admins, 2 workers, 1 room, and 2 students
+    // 1. Setup singleton admin, 2 workers, 1 room, and 2 students
     const adminLogin = await request(app)
       .post('/api/v1/auth/admin/login')
       .send({ secretCode: adminSecret });
     const admin1Token = adminLogin.body.data.accessToken;
-
-    const admin2Login = await request(app)
-      .post('/api/v1/auth/admin/login')
-      .send({
-        adminId: secondAdmin.id,
-        secretCode: 'OtherAdminSecret2026!',
-      });
-    const admin2Token = admin2Login.body.data.accessToken;
 
     const w1Res = await request(app)
       .post('/api/v1/admin/workers')
@@ -3351,21 +3316,21 @@ describe('DCP Backend API Integration Tests', () => {
       });
     assert.equal(reuseRes.status, 409);
 
-    // 6. Bound image access: owner student, assigned worker, owning admin = 200; unrelated student/worker/admin = 403
+    // 6. Bound image access: owner student, assigned worker, singleton admin = 200; unrelated student/worker = 403
     for (const allowedToken of [studentAToken, worker1Token, admin1Token]) {
       const okRes = await request(app)
         .get(`/api/v1/uploads/issues/${fileA1}`)
         .set('Authorization', `Bearer ${allowedToken}`);
       assert.equal(okRes.status, 200);
     }
-    for (const deniedToken of [studentBToken, worker2Token, admin2Token]) {
+    for (const deniedToken of [studentBToken, worker2Token]) {
       const denyRes = await request(app)
         .get(`/api/v1/uploads/issues/${fileA1}`)
         .set('Authorization', `Bearer ${deniedToken}`);
       assert.equal(denyRes.status, 403);
     }
 
-    // Student B and Admin 2 cannot attach new upload directly to Issue 1 via issueId
+    // Student B cannot attach new upload directly to Issue 1 via issueId
     assert.equal(
       (
         await request(app)
@@ -3373,16 +3338,6 @@ describe('DCP Backend API Integration Tests', () => {
           .set('Authorization', `Bearer ${studentBToken}`)
           .field('issueId', issue1Id)
           .attach('image', validPng, { filename: 'b.png', contentType: 'image/png' })
-      ).status,
-      403
-    );
-    assert.equal(
-      (
-        await request(app)
-          .post('/api/v1/uploads/issues')
-          .set('Authorization', `Bearer ${admin2Token}`)
-          .field('issueId', issue1Id)
-          .attach('image', validPng, { filename: 'a2.png', contentType: 'image/png' })
       ).status,
       403
     );
@@ -3600,6 +3555,7 @@ describe('DCP Backend API Integration Tests', () => {
     const limitedEnv = loadEnv({
       NODE_ENV: 'test',
       TRUST_PROXY: '1',
+      ADMIN_SECRET_CODE: adminSecret,
       RATE_LIMIT_AUTH_MAX: 2,
       RATE_LIMIT_ADMIN_AUTH_MAX: 2,
       RATE_LIMIT_UPLOAD_MAX: 2,
@@ -3635,18 +3591,21 @@ describe('DCP Backend API Integration Tests', () => {
       });
     assert.equal(regBlocked.status, 429);
 
-    // Admin login rate limit (keyed by IP + optional adminId)
+    // Admin login rate limit (keyed by IP)
     for (let i = 0; i < 2; i += 1) {
       const admTry = await request(limitedApp)
         .post('/api/v1/auth/admin/login')
         .set('X-Forwarded-For', '192.0.2.60')
-        .send({ adminId: secondAdmin.id, secretCode: 'WrongAdminSecret!' });
+        .send({ secretCode: 'WrongAdminSecret!' });
       assert.equal(admTry.status, 401);
     }
     const admBlocked = await request(limitedApp)
       .post('/api/v1/auth/admin/login')
       .set('X-Forwarded-For', '192.0.2.60')
-      .send({ adminId: secondAdmin.id, secretCode: 'WrongAdminSecret!' });
+      .send({
+        adminId: '00000000-0000-4000-8000-000000000099',
+        secretCode: 'WrongAdminSecret!',
+      });
     assert.equal(admBlocked.status, 429);
 
     // Upload rate limit keyed by authenticated user ID (even if IP rotates, Student A hits 429 while Student B succeeds)
@@ -4487,6 +4446,7 @@ describe('DCP Backend API Integration Tests', () => {
     const r2Env = loadEnv({
       NODE_ENV: 'production',
       JWT_SECRET: 'strong-production-secret-32-chars-ok',
+      ADMIN_SECRET_CODE: adminSecret,
       DATABASE_URL: 'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://dcp.example.edu',
@@ -5048,12 +5008,13 @@ describe('DCP Backend API Integration Tests', () => {
 
     // Admin 72-byte boundary secret succeeds; appending 1 byte does NOT match via silent truncation (rejected 400)
     const boundaryAdminSecret = `Adm!${'B'.repeat(68)}`;
-    await mockPrisma.admin.create({
-      data: { secret_code: await hashSecret(boundaryAdminSecret) },
+    const boundaryAdminApp = createApp({
+      env: { ...moduleEnv, ADMIN_SECRET_CODE: boundaryAdminSecret },
+      services: createTestServices(mockPrisma, spyQueues),
     });
     assert.equal(
       (
-        await request(app)
+        await request(boundaryAdminApp)
           .post('/api/v1/auth/admin/login')
           .send({ secretCode: boundaryAdminSecret })
       ).status,
@@ -5061,7 +5022,7 @@ describe('DCP Backend API Integration Tests', () => {
     );
     assert.equal(
       (
-        await request(app)
+        await request(boundaryAdminApp)
           .post('/api/v1/auth/admin/login')
           .send({ secretCode: `${boundaryAdminSecret}X` })
       ).status,
@@ -5156,27 +5117,22 @@ describe('DCP Backend API Integration Tests', () => {
       200
     );
 
-    // initDb ADMIN_SECRET_CODE rejects whitespace-only or >72-byte secret cleanly
-    await assert.rejects(
-      () =>
-        initDatabase(
-          {
-            NODE_ENV: 'production',
-            DATABASE_URL: 'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
-            SEED_ON_EMPTY: 'false',
-            ADMIN_SECRET_CODE: 'a'.repeat(73),
-          },
-          {
-            prisma: {
-              admin: {
-                count: async () => 0,
-                create: async () => ({ id: 'should-not-create' }),
-              },
-            },
-          }
-        ),
-      /72 UTF-8 bytes/i
+    // initDb without DB admin table completes cleanly when database is empty and skips when records exist
+    const emptyInitResult = await initDatabase(
+      {
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
+        SEED_ON_EMPTY: 'false',
+      },
+      {
+        prisma: {
+          student: { count: async () => 0 },
+          worker: { count: async () => 0 },
+          room: { count: async () => 0 },
+        },
+      }
     );
+    assert.equal(emptyInitResult.action, 'schema_ready_no_seed');
 
     // 4. PostgreSQL INT4 bounds enforced across rollNo, roomNo, floorNo (HTTP 400, never 500)
     for (const badRoll of [2147483648, 99999999999, -1, 1.5, '', false, null]) {
@@ -5573,6 +5529,7 @@ describe('DCP Backend API Integration Tests', () => {
       NODE_ENV: 'production',
       TRUST_PROXY: '1',
       JWT_SECRET: 'strong-production-secret-32-chars-ok',
+      ADMIN_SECRET_CODE: adminSecret,
       DATABASE_URL: 'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://dcp.example.edu',
@@ -5838,12 +5795,11 @@ describe('DCP Backend API Integration Tests', () => {
       prisma: spyingDb,
       metadataService: e2eMetadata,
     });
-    await issueService.getAdminDashboard(adminLogin.body.data.user.id, {
+    await issueService.getAdminDashboard({
       prisma: spyingDb,
       metadataService: e2eMetadata,
     });
     await issueService.listAdminIssues(
-      adminLogin.body.data.user.id,
       { escalatedOnly: true },
       { prisma: spyingDb, metadataService: e2eMetadata }
     );
@@ -5868,7 +5824,6 @@ describe('DCP Backend API Integration Tests', () => {
     };
     const wTemp = await mockPrisma.worker.create({
       data: {
-        admin_id: adminLogin.body.data.user.id,
         first_name: 'Bound',
         last_name: 'Worker',
         email: 'bound.worker@college.edu',
@@ -5881,39 +5836,6 @@ describe('DCP Backend API Integration Tests', () => {
     });
     assert.equal(workerBoundQueries.length, 1);
     assert.equal(workerBoundQueries[0].take, 1000);
-
-    // Admin login O(N) cap verification (26 admins with deterministic ids; 26th outside cap=25 unless adminId provided)
-    const fillerHash = '$2b$04$invalidfillerhashxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
-    const manyAdminsDb = createMockPrisma();
-    for (let i = 1; i <= 25; i += 1) {
-      await manyAdminsDb.admin.create({
-        data: {
-          id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-          secret_code: fillerHash,
-        },
-      });
-    }
-    const admin26Secret = 'AdminTwentySix!2026';
-    const admin26 = await manyAdminsDb.admin.create({
-      data: {
-        id: '00000000-0000-4000-8000-000000000026',
-        secret_code: await hashSecret(admin26Secret),
-      },
-    });
-
-    await assert.rejects(
-      () =>
-        authService.loginAdmin(
-          { secretCode: admin26Secret },
-          { prisma: manyAdminsDb }
-        ),
-      /Invalid admin credentials/i
-    );
-    const directAdmin26 = await authService.loginAdmin(
-      { adminId: admin26.id, secretCode: admin26Secret },
-      { prisma: manyAdminsDb }
-    );
-    assert.equal(directAdmin26.user.id, admin26.id);
   });
 
   it('enforces Post-Priority-3E remediations: production metadata fail-closed 503, atomic upload quotas, NAT rate limiting, revocation ordering, reference index, public-auth CSRF, HTTPS & proxy validation', async () => {
@@ -6277,6 +6199,7 @@ describe('DCP Backend API Integration Tests', () => {
       NODE_ENV: 'production',
       TRUST_PROXY: '1',
       JWT_SECRET: 'audit-remediation-prod-secret-key-32-chars',
+      ADMIN_SECRET_CODE: adminSecret,
       DATABASE_URL: 'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
       APP_URL: 'https://remediated.example.edu',
       FRONTEND_URL: 'https://portal.example.edu',
@@ -6403,7 +6326,7 @@ describe('DCP Backend API Integration Tests', () => {
 
     // Cross-secret token verification isolation (module default secret rejected cleanly)
     const crossSecretToken = jwt.sign(
-      { sub: admLoginRes.body.data.user.id, role: 'ADMIN', jti: 'cross-jti' },
+      { sub: 'admin', role: 'ADMIN', jti: 'cross-jti' },
       moduleEnv.JWT_SECRET,
       { algorithm: 'HS256', expiresIn: '1h', issuer: 'dcp-api' }
     );
@@ -6908,6 +6831,600 @@ describe('DCP Backend API Integration Tests', () => {
           { prisma: racePrisma, env: customSecretEnv }
         ),
       /Invalid email or password/i
+    );
+  });
+
+  it('enforces Single Environment-Controlled Admin Architecture: startup validation, container secret isolation, virtual identity, legacy JWT & rotation invalidation, and data preservation', async () => {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..'
+    );
+
+    // 1. Startup validation rejects missing, blank, short, >72-byte, and weak/placeholder ADMIN_SECRET_CODE values
+    const invalidDevSecrets = [
+      '',
+      '        ',
+      'short7',
+      'a'.repeat(73),
+      `${'é'.repeat(37)}`,
+      'DCP-Admin-Dev-2026!',
+      'your-admin-secret',
+      'admin1234',
+      'change-this-admin-secret',
+      'aaaaaaaaaaaa',
+    ];
+    for (const badCode of invalidDevSecrets) {
+      assert.throws(
+        () =>
+          validateBackendApiStartupConfig({
+            NODE_ENV: 'development',
+            IS_DEFAULT_JWT_SECRET: false,
+            ADMIN_SECRET_CODE: badCode,
+          }),
+        /Invalid Admin authentication configuration/i
+      );
+    }
+
+    assert.throws(
+      () =>
+        assertValidAdminSecretConfig({
+          NODE_ENV: 'production',
+          ADMIN_SECRET_CODE: 'Eleven11!@#',
+        }),
+      /at least 12 characters/i
+    );
+
+    assert.doesNotThrow(() =>
+      validateBackendApiStartupConfig(
+        loadEnv({
+          NODE_ENV: 'production',
+          JWT_SECRET: 'strong-production-secret-32-chars-ok',
+          APP_URL: 'https://dcp.example.edu',
+          FRONTEND_URL: 'https://portal.example.edu',
+          CORS_ORIGIN: 'https://portal.example.edu',
+          ADMIN_SECRET_CODE: 'StrongProdAdmin!2026',
+        })
+      )
+    );
+
+    // Worker / db-init processes load env cleanly without ADMIN_SECRET_CODE
+    const workerEnv = loadEnv({
+      NODE_ENV: 'production',
+      JWT_SECRET: 'strong-production-secret-32-chars-ok',
+      DATABASE_URL:
+        'postgresql://dcp_user:StrongDbPass!2026@postgres:5432/dcp_system',
+      ADMIN_SECRET_CODE: '',
+    });
+    assert.equal(workerEnv.ADMIN_SECRET_CODE, '');
+
+    // 2. Container isolation & schema/migration/CLI decommissioning verification
+    const composeRaw = await fs.readFile(
+      path.join(repoRoot, 'docker-compose.yml'),
+      'utf8'
+    );
+    const serviceSection = (name, nextName) => {
+      const startIdx = composeRaw.indexOf(`  ${name}:`);
+      assert.ok(startIdx !== -1, `Missing service ${name} in docker-compose.yml`);
+      const endIdx = nextName
+        ? composeRaw.indexOf(`  ${nextName}:`, startIdx)
+        : composeRaw.length;
+      return composeRaw.slice(startIdx, endIdx);
+    };
+    for (const [svc, nextSvc] of [
+      ['postgres', 'redis'],
+      ['redis', 'db-init'],
+      ['db-init', 'backend'],
+      ['worker', 'frontend'],
+    ]) {
+      assert.match(serviceSection(svc, nextSvc), /ADMIN_SECRET_CODE:\s*''/);
+    }
+    assert.equal(/ADMIN_SECRET_CODE:/.test(serviceSection('backend', 'worker')), false);
+
+    const schemaRaw = await fs.readFile(
+      path.join(repoRoot, 'backend', 'prisma', 'schema.prisma'),
+      'utf8'
+    );
+    assert.equal(/\bmodel\s+Admin\b/.test(schemaRaw), false);
+    assert.equal(/\badmin_id\b/.test(schemaRaw), false);
+    assert.match(schemaRaw, /singleton_key\s+Int\s+@unique\s+@default\(1\)/);
+
+    const migrationRaw = await fs.readFile(
+      path.join(
+        repoRoot,
+        'backend',
+        'prisma',
+        'migrations',
+        '20261225000000_single_env_admin',
+        'migration.sql'
+      ),
+      'utf8'
+    );
+    const fkDropIdx = migrationRaw.indexOf('DROP CONSTRAINT IF EXISTS "Escalation_config_admin_id_fkey"');
+    const adminDropIdx = migrationRaw.indexOf('DROP TABLE IF EXISTS "Admin"');
+    assert.ok(fkDropIdx !== -1 && adminDropIdx !== -1 && fkDropIdx < adminDropIdx);
+    assert.match(migrationRaw, /Escalation_config_singleton_key_check/);
+
+    const pkgRaw = JSON.parse(
+      await fs.readFile(path.join(repoRoot, 'backend', 'package.json'), 'utf8')
+    );
+    assert.equal(pkgRaw.scripts['admin:provision'], undefined);
+    const provisionRun = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, 'backend', 'src', 'scripts', 'provisionAdmin.js')],
+      { encoding: 'utf8' }
+    );
+    assert.notEqual(provisionRun.status, 0);
+    assert.match(provisionRun.stderr, /removed/i);
+
+    // 3. Unconfigured ADMIN_SECRET_CODE fails closed with 503 on login
+    const unconfiguredApp = createApp({
+      env: loadEnv({ NODE_ENV: 'test', ADMIN_SECRET_CODE: '' }),
+      services: createTestServices(mockPrisma, spyQueues),
+    });
+    assert.equal(
+      (
+        await request(unconfiguredApp)
+          .post('/api/v1/auth/admin/login')
+          .send({ secretCode: 'StrongProdAdmin!2026' })
+      ).status,
+      503
+    );
+
+    // 4. Shared production state across secret rotation & Redis availability
+    const secret1 = 'RotatedSecretOne!2026';
+    const secret2 = 'RotatedSecretTwo!2026';
+    const sharedJwtSecret = 'rotation-shared-jwt-secret-min-32-chars';
+    const kv = new Map();
+    const zsets = new Map();
+    const sets = new Map();
+    const lists = new Map();
+    const getZset = (key) => {
+      if (!zsets.has(key)) zsets.set(key, new Map());
+      return zsets.get(key);
+    };
+    const getSet = (key) => {
+      if (!sets.has(key)) sets.set(key, new Set());
+      return sets.get(key);
+    };
+    let redisOnline = true;
+    const sharedRedis = {
+      async set(k, v, opts = {}) {
+        if (opts?.NX && kv.has(k)) return null;
+        kv.set(k, v);
+        return 'OK';
+      },
+      async get(k) {
+        return kv.has(k) ? kv.get(k) : null;
+      },
+      async del(k) {
+        kv.delete(k);
+        return 1;
+      },
+      async mGet(keys) {
+        return keys.map((k) => (kv.has(k) ? kv.get(k) : null));
+      },
+      async rPush(k, v) {
+        if (!lists.has(k)) lists.set(k, []);
+        lists.get(k).push(v);
+        return lists.get(k).length;
+      },
+      async lRange(k, start, stop) {
+        const list = lists.get(k) || [];
+        return stop === -1 ? list.slice(start) : list.slice(start, stop + 1);
+      },
+      async zAdd(k, member) {
+        getZset(k).set(member.value, Number(member.score));
+        return 1;
+      },
+      async zRem(k, member) {
+        return getZset(k).delete(member) ? 1 : 0;
+      },
+      async zCount(k, min, max) {
+        const z = getZset(k);
+        const excl = String(min).startsWith('(');
+        const minNum = excl ? Number(String(min).slice(1)) : Number(min);
+        const maxNum = max === '+inf' ? Infinity : Number(max);
+        let count = 0;
+        for (const score of z.values()) {
+          if ((excl ? score > minNum : score >= minNum) && score <= maxNum) {
+            count += 1;
+          }
+        }
+        return count;
+      },
+      async zRangeByScore(k, min, max, opts = {}) {
+        const z = getZset(k);
+        const minNum = min === '-inf' ? -Infinity : Number(min);
+        const maxNum = max === '+inf' ? Infinity : Number(max);
+        const matched = Array.from(z.entries())
+          .filter(([, s]) => s >= minNum && s <= maxNum)
+          .sort((a, b) => a[1] - b[1])
+          .map(([m]) => m);
+        return matched.slice(0, opts?.LIMIT?.count ?? matched.length);
+      },
+      async scan() {
+        return { cursor: '0', keys: [] };
+      },
+      async sAdd(k, m) {
+        const s = getSet(k);
+        const had = s.has(String(m));
+        s.add(String(m));
+        return had ? 0 : 1;
+      },
+      async sRem(k, m) {
+        return getSet(k).delete(String(m)) ? 1 : 0;
+      },
+      async sMembers(k) {
+        return Array.from(getSet(k));
+      },
+      async eval(script, { keys, arguments: args }) {
+        if (script.includes('QUOTA_EXCEEDED')) {
+          const z = getZset(keys[0]);
+          const minNum = Number(args[0]);
+          let active = 0;
+          for (const s of z.values()) {
+            if (s > minNum) active += 1;
+          }
+          if (active >= Number(args[1])) return 'QUOTA_EXCEEDED';
+          if (kv.has(keys[2])) return 'CONFLICT';
+          kv.set(keys[2], args[4]);
+          getZset(keys[1]).set(args[2], Number(args[3]));
+          z.set(args[2], Number(args[3]));
+          return 'OK';
+        }
+        if (script.includes("redis.call('SET', KEYS[1], ARGV[1])")) {
+          kv.set(keys[0], args[0]);
+          if (args[2] === '1') {
+            getZset(keys[1]).delete(args[1]);
+            getZset(keys[2]).delete(args[1]);
+          } else if (args[3] !== '') {
+            const score = Number(args[3]);
+            getZset(keys[1]).set(args[1], score);
+            getZset(keys[2]).set(args[1], score);
+          }
+          return 'OK';
+        }
+        if (script.includes("base['escalation']")) {
+          const metaKeyId = keys[0];
+          const patch = JSON.parse(args[0]);
+          const nowIso = args[1];
+          const base = kv.has(metaKeyId)
+            ? JSON.parse(kv.get(metaKeyId))
+            : JSON.parse(args[2]);
+          const next = {
+            ...base,
+            ...patch,
+            escalation: { ...(base.escalation || {}), ...(patch.escalation || {}) },
+            updatedAt: nowIso,
+          };
+          const encoded = JSON.stringify(next);
+          kv.set(metaKeyId, encoded);
+          if (args[3] && args[4] && next?.image?.objectKey) {
+            getSet(`${args[4]}${next.image.objectKey}`).add(args[3]);
+          }
+          return encoded;
+        }
+        if (script.includes('uploadedById') && script.includes('ZREM')) {
+          const data = kv.has(keys[0]) ? JSON.parse(kv.get(keys[0])) : null;
+          if (!data || data.deleting || data.pending) return 'NOT_FOUND';
+          if (data.uploadedById !== args[1] || data.uploadedByRole !== args[2]) {
+            return 'FORBIDDEN';
+          }
+          if (data.issueId && data.issueId !== args[0]) return 'CONFLICT';
+          data.issueId = args[0];
+          data.boundAt = data.boundAt || args[3];
+          delete data.expiresAt;
+          delete data.expiresAtMs;
+          delete data.pending;
+          if (args[7]) data.url = args[7];
+          const encoded = JSON.stringify(data);
+          kv.set(keys[0], encoded);
+          getZset(keys[1]).delete(args[5]);
+          getZset(`${args[6]}${data.uploadedByRole}:${data.uploadedById}`).delete(
+            args[5]
+          );
+          if (keys[2]) getSet(keys[2]).add(args[0]);
+          return `OK:${encoded}`;
+        }
+        return 'OK';
+      },
+    };
+
+    const envV1 = loadEnv({
+      NODE_ENV: 'production',
+      JWT_SECRET: sharedJwtSecret,
+      ADMIN_SECRET_CODE: secret1,
+      APP_URL: 'https://dcp.example.edu',
+      FRONTEND_URL: 'https://portal.example.edu',
+      CORS_ORIGIN: 'https://portal.example.edu',
+    });
+    const blacklistV1 = tokenBlacklist.createTokenBlacklistService({
+      env: envV1,
+      getRedis: () => sharedRedis,
+      checkRedisReady: () => redisOnline,
+    });
+    const metadataV1 = issueMetadata.createMetadataService({
+      env: envV1,
+      getRedis: () => sharedRedis,
+      checkRedisReady: () => redisOnline,
+    });
+    const appV1 = createApp({
+      env: envV1,
+      services: createTestServices(mockPrisma, spyQueues, {
+        tokenBlacklist: blacklistV1,
+        metadata: metadataV1,
+      }),
+    });
+
+    // Legacy UUID Admin token & token without credFp must be rejected immediately (401)
+    const legacyUuidAdminToken = jwt.sign(
+      { sub: '11111111-1111-4111-8111-111111111111', role: 'ADMIN', jti: 'legacy-uuid-jti' },
+      sharedJwtSecret,
+      { algorithm: 'HS256', expiresIn: '1h', issuer: 'dcp-api' }
+    );
+    assert.equal(
+      (
+        await request(appV1)
+          .get('/api/v1/auth/me')
+          .set('Authorization', `Bearer ${legacyUuidAdminToken}`)
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await request(appV1)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${legacyUuidAdminToken}`)
+      ).status,
+      401
+    );
+
+    const missingFpToken = jwt.sign(
+      { sub: 'admin', role: 'ADMIN', jti: 'missing-fp-jti' },
+      sharedJwtSecret,
+      { algorithm: 'HS256', expiresIn: '1h', issuer: 'dcp-api' }
+    );
+    assert.equal(
+      (
+        await request(appV1)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${missingFpToken}`)
+      ).status,
+      401
+    );
+
+    // Admin logs in without adminId, configures escalation, creates worker & room, student submits complaint
+    assert.equal(
+      (
+        await request(appV1)
+          .post('/api/v1/auth/admin/login')
+          .send({ secretCode: 'WrongAdminSecret!2026' })
+      ).status,
+      401
+    );
+
+    const loginRes1 = await request(appV1)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: secret1 });
+    assert.equal(loginRes1.status, 200);
+    assert.deepEqual(loginRes1.body.data.user, { id: 'admin', role: 'ADMIN' });
+    const adminToken1 = loginRes1.body.data.accessToken;
+    const decodedAdmin = jwt.decode(adminToken1);
+    assert.equal(decodedAdmin.sub, 'admin');
+    assert.equal(decodedAdmin.role, 'ADMIN');
+    assert.ok(typeof decodedAdmin.credFp === 'string' && decodedAdmin.credFp.length > 0);
+    assert.equal(JSON.stringify(loginRes1.body).includes(secret1), false);
+    assert.equal(JSON.stringify(decodedAdmin).includes(secret1), false);
+
+    assert.deepEqual(
+      (
+        await request(appV1)
+          .get('/api/v1/auth/me')
+          .set('Authorization', `Bearer ${adminToken1}`)
+      ).body.data.user,
+      { id: 'admin', role: 'ADMIN' }
+    );
+
+    assert.equal(
+      (
+        await request(appV1)
+          .put('/api/v1/admin/escalation-config')
+          .set('Authorization', `Bearer ${adminToken1}`)
+          .send({
+            middleLevel: 'hod.rot@example.com',
+            topLevel: 'principal.rot@example.com',
+            issueDuration: 3600,
+          })
+      ).status,
+      200
+    );
+
+    const rotWorkerRes = await request(appV1)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken1}`)
+      .send({
+        firstName: 'Rot',
+        lastName: 'Worker',
+        email: 'rot.worker@college.edu',
+        password: 'WorkerPass!2026',
+        role: 'TECHNICIAN',
+      });
+    assert.equal(rotWorkerRes.status, 201);
+    const rotWorkerId = rotWorkerRes.body.data.worker.id;
+
+    const rotRoomRes = await request(appV1)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken1}`)
+      .send({
+        roomNo: 505,
+        roomType: 'LAB',
+        floorNo: 5,
+        buildingType: 'NEW',
+        workerIds: [rotWorkerId],
+      });
+    assert.equal(rotRoomRes.status, 201);
+    const rotRoomId = rotRoomRes.body.data.room.id;
+
+    const rotStuReg = await request(appV1)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Rot',
+        lastName: 'Student',
+        email: 'rot.student@college.edu',
+        password: 'Password123!',
+      });
+    const rotStudentToken = rotStuReg.body.data.accessToken;
+
+    const rotWLogin = await request(appV1)
+      .post('/api/v1/auth/worker/login')
+      .send({ email: 'rot.worker@college.edu', password: 'WorkerPass!2026' });
+    const rotWorkerToken = rotWLogin.body.data.accessToken;
+
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const rotUploadRes = await request(appV1)
+      .post('/api/v1/uploads/issues')
+      .set('Authorization', `Bearer ${rotStudentToken}`)
+      .attach('image', validPng, { filename: 'rot.png', contentType: 'image/png' });
+    assert.equal(rotUploadRes.status, 201);
+    const rotFileName = path.basename(rotUploadRes.body.data.objectKey);
+    createdUploadFiles.push(rotFileName);
+
+    const rotIssueRes = await request(appV1)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${rotStudentToken}`)
+      .send({
+        roomId: rotRoomId,
+        workerId: rotWorkerId,
+        title: 'Projector flickering during rotation test',
+        imageKey: rotUploadRes.body.data.objectKey,
+        imageUrl: rotUploadRes.body.data.url,
+      });
+    assert.equal(rotIssueRes.status, 201);
+
+    // 5. Rotate ADMIN_SECRET_CODE & restart backend: old Admin JWT is immediately invalidated while domain data & student/worker sessions stay active
+    const envV2 = loadEnv({
+      NODE_ENV: 'production',
+      JWT_SECRET: sharedJwtSecret,
+      ADMIN_SECRET_CODE: secret2,
+      APP_URL: 'https://dcp.example.edu',
+      FRONTEND_URL: 'https://portal.example.edu',
+      CORS_ORIGIN: 'https://portal.example.edu',
+    });
+    const blacklistV2 = tokenBlacklist.createTokenBlacklistService({
+      env: envV2,
+      getRedis: () => sharedRedis,
+      checkRedisReady: () => redisOnline,
+    });
+    const metadataV2 = issueMetadata.createMetadataService({
+      env: envV2,
+      getRedis: () => sharedRedis,
+      checkRedisReady: () => redisOnline,
+    });
+    const appV2 = createApp({
+      env: envV2,
+      services: createTestServices(mockPrisma, spyQueues, {
+        tokenBlacklist: blacklistV2,
+        metadata: metadataV2,
+      }),
+    });
+
+    assert.equal(
+      (
+        await request(appV2)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${adminToken1}`)
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await request(appV2)
+          .post('/api/v1/auth/admin/login')
+          .send({ secretCode: secret1 })
+      ).status,
+      401
+    );
+
+    const loginRes2 = await request(appV2)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: secret2 });
+    assert.equal(loginRes2.status, 200);
+    const adminToken2 = loginRes2.body.data.accessToken;
+
+    const dashV2 = await request(appV2)
+      .get('/api/v1/admin/dashboard')
+      .set('Authorization', `Bearer ${adminToken2}`);
+    assert.equal(dashV2.status, 200);
+    assert.equal(dashV2.body.data.escalationConfig.middleLevel, 'hod.rot@example.com');
+    assert.equal(dashV2.body.data.stats.totalWorkers >= 1, true);
+    assert.equal(dashV2.body.data.stats.totalRooms >= 1, true);
+    assert.equal(dashV2.body.data.stats.totalIssues >= 1, true);
+
+    assert.equal(
+      (
+        await request(appV2)
+          .get(`/api/v1/uploads/issues/${rotFileName}`)
+          .set('Authorization', `Bearer ${adminToken2}`)
+      ).status,
+      200
+    );
+
+    // Student & Worker active sessions remain unaffected by Admin secret rotation
+    assert.equal(
+      (
+        await request(appV2)
+          .get('/api/v1/auth/me')
+          .set('Authorization', `Bearer ${rotStudentToken}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(appV2)
+          .get('/api/v1/worker/dashboard')
+          .set('Authorization', `Bearer ${rotWorkerToken}`)
+      ).status,
+      200
+    );
+
+    // 6. Redis logout revocation + 503 fail-closed when Redis is unavailable in production
+    redisOnline = false;
+    assert.equal(
+      (
+        await request(appV2)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${adminToken2}`)
+      ).status,
+      503
+    );
+    assert.equal(
+      (
+        await request(appV2)
+          .post('/api/v1/auth/logout')
+          .set('Authorization', `Bearer ${adminToken2}`)
+      ).status,
+      503
+    );
+
+    redisOnline = true;
+    assert.equal(
+      (
+        await request(appV2)
+          .post('/api/v1/auth/logout')
+          .set('Authorization', `Bearer ${adminToken2}`)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await request(appV2)
+          .get('/api/v1/admin/dashboard')
+          .set('Authorization', `Bearer ${adminToken2}`)
+      ).status,
+      401
     );
   });
 });

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import ApiError from './ApiError.js';
 
@@ -57,4 +58,76 @@ export async function verifySecret(plainText, hashedValue) {
     return false;
   }
   return bcrypt.compare(plainText, hashedValue);
+}
+
+/**
+ * Constant-time equality check for environment-configured plaintext secrets.
+ * Hashes both values to 32-byte digests first so length differences never short-circuit.
+ */
+export function verifyTimingSafeSecret(plainText, expectedSecret) {
+  if (
+    typeof expectedSecret !== 'string' ||
+    expectedSecret.length === 0 ||
+    isWhitespaceOnlySecret(expectedSecret) ||
+    getUtf8ByteLength(expectedSecret) > MAX_BCRYPT_BYTES
+  ) {
+    return false;
+  }
+  if (
+    typeof plainText !== 'string' ||
+    plainText.length === 0 ||
+    isWhitespaceOnlySecret(plainText) ||
+    getUtf8ByteLength(plainText) > MAX_BCRYPT_BYTES
+  ) {
+    return false;
+  }
+
+  const submittedDigest = crypto
+    .createHash('sha256')
+    .update(plainText, 'utf8')
+    .digest();
+  const expectedDigest = crypto
+    .createHash('sha256')
+    .update(expectedSecret, 'utf8')
+    .digest();
+
+  return crypto.timingSafeEqual(submittedDigest, expectedDigest);
+}
+
+export function computeAdminCredentialFingerprint(adminSecretCode, jwtSecret) {
+  return crypto
+    .createHmac('sha256', String(jwtSecret || ''))
+    .update(String(adminSecretCode || ''), 'utf8')
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function verifyAdminCredentialFingerprint(
+  tokenFingerprint,
+  adminSecretCode,
+  jwtSecret
+) {
+  if (
+    typeof tokenFingerprint !== 'string' ||
+    tokenFingerprint.length === 0 ||
+    typeof adminSecretCode !== 'string' ||
+    adminSecretCode.length === 0 ||
+    typeof jwtSecret !== 'string' ||
+    jwtSecret.length === 0
+  ) {
+    return false;
+  }
+  const expected = computeAdminCredentialFingerprint(
+    adminSecretCode,
+    jwtSecret
+  );
+  const actualDigest = crypto
+    .createHash('sha256')
+    .update(tokenFingerprint, 'utf8')
+    .digest();
+  const expectedDigest = crypto
+    .createHash('sha256')
+    .update(expected, 'utf8')
+    .digest();
+  return crypto.timingSafeEqual(actualDigest, expectedDigest);
 }

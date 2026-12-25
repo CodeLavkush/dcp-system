@@ -4,7 +4,7 @@ import env from '../config/env.js';
 
 /**
  * Issue a signed JWT with a unique JTI for revocation support.
- * @param {{ sub: string, role: string, adminId?: string }} payload
+ * @param {{ sub: string, role: string, credFp?: string }} payload
  */
 export function signAccessToken(payload, options = {}) {
   const jti = crypto.randomUUID();
@@ -15,7 +15,7 @@ export function signAccessToken(payload, options = {}) {
   const tokenPayload = {
     sub: payload.sub,
     role: payload.role,
-    ...(payload.adminId ? { adminId: payload.adminId } : {}),
+    ...(payload.credFp ? { credFp: payload.credFp } : {}),
     jti,
     authAtMs,
   };

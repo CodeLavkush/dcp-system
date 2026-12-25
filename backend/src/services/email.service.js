@@ -34,10 +34,7 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-export function resolveAdminEmail(adminId) {
-  if (adminId && env.ADMIN_EMAIL_MAP_PARSED[adminId]) {
-    return env.ADMIN_EMAIL_MAP_PARSED[adminId];
-  }
+export function resolveAdminEmail() {
   return env.ADMIN_EMAIL || null;
 }
 
@@ -152,7 +149,6 @@ export async function sendWorkerAssignedEmail(payload) {
 
 export async function sendAdminNoWorkerEmail(payload) {
   const {
-    adminId,
     recipientEmail,
     issueId,
     title,
@@ -161,11 +157,11 @@ export async function sendAdminNoWorkerEmail(payload) {
     studentName,
     durationSeconds,
   } = payload;
-  const adminEmail = recipientEmail || resolveAdminEmail(adminId);
+  const adminEmail = recipientEmail || resolveAdminEmail();
   if (!adminEmail) {
     logger.warn(
       'Admin notification skipped: neither Escalation_config.middle_level nor ADMIN_EMAIL is configured',
-      { adminId, issueId }
+      { issueId }
     );
     return { skipped: true, reason: 'ADMIN_EMAIL_NOT_CONFIGURED' };
   }
@@ -209,7 +205,6 @@ export async function sendAdminNoWorkerEmail(payload) {
 
 export async function sendAdminWorkerRejectedEmail(payload) {
   const {
-    adminId,
     recipientEmail,
     issueId,
     title,
@@ -220,11 +215,11 @@ export async function sendAdminWorkerRejectedEmail(payload) {
     reason,
     durationSeconds,
   } = payload;
-  const adminEmail = recipientEmail || resolveAdminEmail(adminId);
+  const adminEmail = recipientEmail || resolveAdminEmail();
   if (!adminEmail) {
     logger.warn(
       'Admin rejection alert skipped: neither Escalation_config.middle_level nor ADMIN_EMAIL is configured',
-      { adminId, issueId }
+      { issueId }
     );
     return { skipped: true, reason: 'ADMIN_EMAIL_NOT_CONFIGURED' };
   }
@@ -269,7 +264,12 @@ export async function sendAdminWorkerRejectedEmail(payload) {
   return sendMail({ to: adminEmail, subject, text, html });
 }
 
-export async function sendEscalationEmail(level, recipientEmail, issue) {
+export async function sendEscalationEmail(
+  level,
+  recipientEmail,
+  issue,
+  escalationConfig = null
+) {
   const isTop = level === 'TOP';
   const levelLabel = isTop ? 'Top-Level' : 'Middle-Level / Admin';
   const roomLabel = formatRoomLabel(issue.room);
@@ -279,14 +279,14 @@ export async function sendEscalationEmail(level, recipientEmail, issue) {
   const workerInfo = issue.worker
     ? `${issue.worker.first_name} ${issue.worker.last_name} (${issue.worker.email})`
     : 'Routed to Admin / Unassigned';
-  const intervalDuration = formatEmailDuration(
-    issue.room?.admin?.escalation_config?.issue_duration
-  );
+  const rawDuration =
+    escalationConfig?.issue_duration ??
+    issue.escalationConfig?.issue_duration ??
+    issue.room?.admin?.escalation_config?.issue_duration;
+  const intervalDuration = formatEmailDuration(rawDuration);
   const elapsedDuration =
-    isTop && issue.room?.admin?.escalation_config?.issue_duration
-      ? formatEmailDuration(
-          Number(issue.room.admin.escalation_config.issue_duration) * 2
-        )
+    isTop && rawDuration
+      ? formatEmailDuration(Number(rawDuration) * 2)
       : intervalDuration;
 
   const subject = `[DCP ${levelLabel} Escalation] Unresolved Complaint: ${issue.title}`;
@@ -335,8 +335,12 @@ export async function sendEscalationEmail(level, recipientEmail, issue) {
   return sendMail({ to: recipientEmail, subject, text, html });
 }
 
-export async function sendAdminEscalatedNoticeEmail(level, issue) {
-  const adminEmail = resolveAdminEmail(issue.room?.admin_id);
+export async function sendAdminEscalatedNoticeEmail(
+  level,
+  issue,
+  escalationConfig = null
+) {
+  const adminEmail = resolveAdminEmail();
   if (!adminEmail) {
     return { skipped: true, reason: 'ADMIN_EMAIL_NOT_CONFIGURED' };
   }
@@ -347,7 +351,9 @@ export async function sendAdminEscalatedNoticeEmail(level, issue) {
     ? `${issue.worker.first_name} ${issue.worker.last_name} (${issue.worker.email})`
     : 'Routed to Admin / Unassigned';
   const intervalDuration = formatEmailDuration(
-    issue.room?.admin?.escalation_config?.issue_duration
+    escalationConfig?.issue_duration ??
+      issue.escalationConfig?.issue_duration ??
+      issue.room?.admin?.escalation_config?.issue_duration
   );
 
   const subject = `[DCP Escalated] Complaint Timed Out (${levelLabel}): ${issue.title}`;

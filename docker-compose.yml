@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     env_file:
       - ./backend/.env
+    environment:
+      ADMIN_SECRET_CODE: ''
     ports:
       - '127.0.0.1:5432:5432'
     volumes:
@@ -25,6 +27,8 @@ services:
     restart: unless-stopped
     env_file:
       - ./backend/.env
+    environment:
+      ADMIN_SECRET_CODE: ''
     command:
       - sh
       - -c
@@ -56,6 +60,7 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       DATABASE_URL: ''
+      ADMIN_SECRET_CODE: ''
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,6 +119,7 @@ services:
       POSTGRES_PORT: 5432
       DATABASE_URL: ''
       REDIS_URL: redis://redis:6379
+      ADMIN_SECRET_CODE: ''
     volumes:
       - backend_uploads:/app/uploads
     depends_on:

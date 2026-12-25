@@ -8,7 +8,6 @@
     "dev": "nodemon src/index.js",
     "worker": "node src/workers/index.js",
     "worker:dev": "nodemon src/workers/index.js",
-    "admin:provision": "node src/scripts/provisionAdmin.js",
     "db:init": "node src/scripts/initDb.js",
     "seed": "node src/scripts/seed.js",
     "test": "node --test \"tests/**/*.test.js\"",

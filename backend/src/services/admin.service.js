@@ -9,10 +9,14 @@ import {
 } from '../models/projections.js';
 import { appendHistoryEvent, updateIssueMetadata } from './issueMetadata.service.js';
 import { revokeUserSessionsBefore } from './tokenBlacklist.service.js';
-import { USER_ROLES, WORKFLOW_STATES } from '../utils/constants.js';
+import {
+  SINGLETON_ADMIN_ID,
+  USER_ROLES,
+  WORKFLOW_STATES,
+} from '../utils/constants.js';
 import logger from '../utils/logger.js';
 
-async function validateAdminWorkerIds(db, adminId, workerIds = []) {
+async function validateWorkerIds(db, workerIds = []) {
   const uniqueIds = [...new Set(workerIds)];
   if (uniqueIds.length === 0) {
     return [];
@@ -21,7 +25,6 @@ async function validateAdminWorkerIds(db, adminId, workerIds = []) {
   const workers = await db.worker.findMany({
     where: {
       id: { in: uniqueIds },
-      admin_id: adminId,
     },
     select: WORKER_SAFE_SELECT,
   });
@@ -31,7 +34,7 @@ async function validateAdminWorkerIds(db, adminId, workerIds = []) {
     const invalidIds = uniqueIds.filter((id) => !foundSet.has(id));
     throw new ApiError(
       400,
-      `Invalid or unauthorized workerIds for this admin: ${invalidIds.join(', ')}`
+      `Invalid workerIds: ${invalidIds.join(', ')}`
     );
   }
 
@@ -42,17 +45,15 @@ async function validateAdminWorkerIds(db, adminId, workerIds = []) {
 // WORKERS MANAGEMENT
 // ============================================================================
 
-export async function listAdminWorkers(adminId, deps = {}) {
+export async function listAdminWorkers(deps = {}) {
   const db = deps.prisma || prismaClient;
 
   const [workers, rooms] = await Promise.all([
     db.worker.findMany({
-      where: { admin_id: adminId },
       select: WORKER_SAFE_SELECT,
       orderBy: [{ first_name: 'asc' }, { last_name: 'asc' }],
     }),
     db.room.findMany({
-      where: { admin_id: adminId },
       select: {
         id: true,
         room_no: true,
@@ -82,7 +83,7 @@ export async function listAdminWorkers(adminId, deps = {}) {
   });
 }
 
-export async function createWorker(adminId, payload, deps = {}) {
+export async function createWorker(payload, deps = {}) {
   const db = deps.prisma || prismaClient;
   const email = payload.email.toLowerCase().trim();
 
@@ -101,7 +102,6 @@ export async function createWorker(adminId, payload, deps = {}) {
 
   const worker = await db.worker.create({
     data: {
-      admin_id: adminId,
       first_name: payload.firstName,
       last_name: payload.lastName,
       email,
@@ -114,7 +114,7 @@ export async function createWorker(adminId, payload, deps = {}) {
   return formatWorker(worker);
 }
 
-export async function updateWorker(adminId, workerId, payload, deps = {}) {
+export async function updateWorker(workerId, payload, deps = {}) {
   const db = deps.prisma || prismaClient;
   const blacklist = deps.tokenBlacklist || { revokeUserSessionsBefore };
 
@@ -123,9 +123,6 @@ export async function updateWorker(adminId, workerId, payload, deps = {}) {
   });
   if (!existing) {
     throw new ApiError(404, 'Worker not found');
-  }
-  if (existing.admin_id !== adminId) {
-    throw new ApiError(403, 'You are not authorized to modify this worker');
   }
 
   if (payload.email && payload.email.toLowerCase().trim() !== existing.email) {
@@ -186,7 +183,7 @@ export async function updateWorker(adminId, workerId, payload, deps = {}) {
   return formatWorker(updated);
 }
 
-export async function deleteWorker(adminId, workerId, deps = {}) {
+export async function deleteWorker(workerId, deps = {}) {
   const db = deps.prisma || prismaClient;
   const blacklist = deps.tokenBlacklist || { revokeUserSessionsBefore };
   const metadata = deps.metadataService || {
@@ -200,9 +197,6 @@ export async function deleteWorker(adminId, workerId, deps = {}) {
   if (!existing) {
     throw new ApiError(404, 'Worker not found');
   }
-  if (existing.admin_id !== adminId) {
-    throw new ApiError(403, 'You are not authorized to remove this worker');
-  }
 
   // Establish session revocation cutoff BEFORE irreversible DB deletion so a Redis outage aborts safely before commit.
   await blacklist.revokeUserSessionsBefore(
@@ -215,7 +209,6 @@ export async function deleteWorker(adminId, workerId, deps = {}) {
   const impactedIssues = await db.$transaction(async (tx) => {
     const rooms = await tx.room.findMany({
       where: {
-        admin_id: adminId,
         worker_id: { has: workerId },
       },
     });
@@ -265,8 +258,8 @@ export async function deleteWorker(adminId, workerId, deps = {}) {
       issue.id,
       {
         type: 'WORKER_REMOVED_ROUTED_TO_ADMIN',
-        actorRole: 'ADMIN',
-        actorId: adminId,
+        actorRole: USER_ROLES.ADMIN,
+        actorId: SINGLETON_ADMIN_ID,
         message: 'Assigned worker was removed; complaint routed to Admin',
         details: { removedWorkerId: workerId },
       },
@@ -281,16 +274,14 @@ export async function deleteWorker(adminId, workerId, deps = {}) {
 // ROOMS MANAGEMENT
 // ============================================================================
 
-export async function listAdminRooms(adminId, deps = {}) {
+export async function listAdminRooms(deps = {}) {
   const db = deps.prisma || prismaClient;
 
   const [rooms, workers] = await Promise.all([
     db.room.findMany({
-      where: { admin_id: adminId },
       orderBy: [{ building_type: 'asc' }, { floor_no: 'asc' }, { room_no: 'asc' }],
     }),
     db.worker.findMany({
-      where: { admin_id: adminId },
       select: WORKER_SAFE_SELECT,
     }),
   ]);
@@ -305,17 +296,15 @@ export async function listAdminRooms(adminId, deps = {}) {
   });
 }
 
-export async function createRoom(adminId, payload, deps = {}) {
+export async function createRoom(payload, deps = {}) {
   const db = deps.prisma || prismaClient;
-  const validatedWorkerIds = await validateAdminWorkerIds(
+  const validatedWorkerIds = await validateWorkerIds(
     db,
-    adminId,
     payload.workerIds || []
   );
 
   const room = await db.room.create({
     data: {
-      admin_id: adminId,
       room_no: payload.roomNo ?? null,
       room_type: payload.roomType,
       floor_no: payload.floorNo,
@@ -327,7 +316,7 @@ export async function createRoom(adminId, payload, deps = {}) {
   const workers =
     validatedWorkerIds.length > 0
       ? await db.worker.findMany({
-          where: { id: { in: validatedWorkerIds }, admin_id: adminId },
+          where: { id: { in: validatedWorkerIds } },
           select: WORKER_SAFE_SELECT,
         })
       : [];
@@ -335,7 +324,7 @@ export async function createRoom(adminId, payload, deps = {}) {
   return formatRoom(room, workers);
 }
 
-export async function updateRoom(adminId, roomId, payload, deps = {}) {
+export async function updateRoom(roomId, payload, deps = {}) {
   const db = deps.prisma || prismaClient;
 
   const existing = await db.room.findUnique({
@@ -344,13 +333,10 @@ export async function updateRoom(adminId, roomId, payload, deps = {}) {
   if (!existing) {
     throw new ApiError(404, 'Room not found');
   }
-  if (existing.admin_id !== adminId) {
-    throw new ApiError(403, 'You are not authorized to modify this room');
-  }
 
   let nextWorkerIds;
   if (payload.workerIds !== undefined) {
-    nextWorkerIds = await validateAdminWorkerIds(db, adminId, payload.workerIds);
+    nextWorkerIds = await validateWorkerIds(db, payload.workerIds);
   }
 
   const updated = await db.room.update({
@@ -370,7 +356,7 @@ export async function updateRoom(adminId, roomId, payload, deps = {}) {
   const workers =
     workerIds.length > 0
       ? await db.worker.findMany({
-          where: { id: { in: workerIds }, admin_id: adminId },
+          where: { id: { in: workerIds } },
           select: WORKER_SAFE_SELECT,
         })
       : [];
@@ -378,7 +364,7 @@ export async function updateRoom(adminId, roomId, payload, deps = {}) {
   return formatRoom(updated, workers);
 }
 
-export async function deleteRoom(adminId, roomId, deps = {}) {
+export async function deleteRoom(roomId, deps = {}) {
   const db = deps.prisma || prismaClient;
 
   const existing = await db.room.findUnique({
@@ -386,9 +372,6 @@ export async function deleteRoom(adminId, roomId, deps = {}) {
   });
   if (!existing) {
     throw new ApiError(404, 'Room not found');
-  }
-  if (existing.admin_id !== adminId) {
-    throw new ApiError(403, 'You are not authorized to delete this room');
   }
 
   const issueCount = await db.issue.count({
@@ -408,7 +391,7 @@ export async function deleteRoom(adminId, roomId, deps = {}) {
   return { deletedRoomId: roomId };
 }
 
-export async function setRoomWorkers(adminId, roomId, workerIds, deps = {}) {
+export async function setRoomWorkers(roomId, workerIds, deps = {}) {
   const db = deps.prisma || prismaClient;
 
   const existing = await db.room.findUnique({
@@ -417,11 +400,8 @@ export async function setRoomWorkers(adminId, roomId, workerIds, deps = {}) {
   if (!existing) {
     throw new ApiError(404, 'Room not found');
   }
-  if (existing.admin_id !== adminId) {
-    throw new ApiError(403, 'You are not authorized to modify this room');
-  }
 
-  const validatedWorkerIds = await validateAdminWorkerIds(db, adminId, workerIds);
+  const validatedWorkerIds = await validateWorkerIds(db, workerIds);
 
   const updated = await db.room.update({
     where: { id: roomId },
@@ -431,7 +411,7 @@ export async function setRoomWorkers(adminId, roomId, workerIds, deps = {}) {
   const workers =
     validatedWorkerIds.length > 0
       ? await db.worker.findMany({
-          where: { id: { in: validatedWorkerIds }, admin_id: adminId },
+          where: { id: { in: validatedWorkerIds } },
           select: WORKER_SAFE_SELECT,
         })
       : [];
@@ -443,26 +423,26 @@ export async function setRoomWorkers(adminId, roomId, workerIds, deps = {}) {
 // ESCALATION CONFIGURATION
 // ============================================================================
 
-export async function getEscalationConfig(adminId, deps = {}) {
+export async function getEscalationConfig(deps = {}) {
   const db = deps.prisma || prismaClient;
   const config = await db.escalation_config.findUnique({
-    where: { admin_id: adminId },
+    where: { singleton_key: 1 },
   });
   return formatEscalationConfig(config);
 }
 
-export async function upsertEscalationConfig(adminId, payload, deps = {}) {
+export async function upsertEscalationConfig(payload, deps = {}) {
   const db = deps.prisma || prismaClient;
 
   const config = await db.escalation_config.upsert({
-    where: { admin_id: adminId },
+    where: { singleton_key: 1 },
     update: {
       middle_level: payload.middleLevel,
       top_level: payload.topLevel,
       issue_duration: BigInt(payload.issueDuration),
     },
     create: {
-      admin_id: adminId,
+      singleton_key: 1,
       middle_level: payload.middleLevel,
       top_level: payload.topLevel,
       issue_duration: BigInt(payload.issueDuration),
