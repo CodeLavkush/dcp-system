@@ -10,17 +10,13 @@ import { useAuth } from '../store/AuthContext.jsx';
 import { animateEntrance } from '../utils/animations.js';
 import { getApiErrorMessage } from '../utils/formatters.js';
 
-function ProfileField({ label, value, mono = false }) {
+function ProfileField({ label, value }) {
   return (
     <div className="dcp-surface-recessed min-w-0 rounded-2xl px-4 py-3">
       <p className="text-[11px] font-bold tracking-wider text-[#E9D9CA]/60 uppercase">
         {label}
       </p>
-      <p
-        className={`mt-1 break-all text-sm font-semibold text-[#F6EDE4] ${
-          mono ? 'font-mono text-xs' : ''
-        }`}
-      >
+      <p className="mt-1 break-all text-sm font-semibold text-[#F6EDE4]">
         {value ?? '—'}
       </p>
     </div>
@@ -86,10 +82,10 @@ export default function ProfilePage() {
     role === 'ADMIN'
       ? 'Institutional Administrator'
       : [currentProfile?.firstName, currentProfile?.lastName]
-          .filter(Boolean)
-          .join(' ') ||
-        currentProfile?.email ||
-        'User Profile';
+        .filter(Boolean)
+        .join(' ') ||
+      currentProfile?.email ||
+      'User Profile';
 
   return (
     <div ref={pageRef} className="space-y-5">
@@ -154,8 +150,8 @@ export default function ProfilePage() {
               label="Roll Number"
               value={
                 currentProfile.rollNo !== null &&
-                currentProfile.rollNo !== undefined &&
-                currentProfile.rollNo > 0
+                  currentProfile.rollNo !== undefined &&
+                  currentProfile.rollNo > 0
                   ? String(currentProfile.rollNo)
                   : 'Not set'
               }
@@ -168,9 +164,6 @@ export default function ProfilePage() {
               label="Course"
               value={currentProfile.course || 'Not specified'}
             />
-            <div className="min-w-0 sm:col-span-2">
-              <ProfileField label="Student ID" value={currentProfile.id} mono />
-            </div>
           </div>
         )}
 
@@ -183,38 +176,14 @@ export default function ProfilePage() {
               label="Specialty / Role"
               value={currentProfile.workerRole || 'Staff'}
             />
-            <div className="min-w-0 sm:col-span-2">
-              <ProfileField label="Worker ID" value={currentProfile.id} mono />
-            </div>
-            {currentProfile.adminId && (
-              <div className="min-w-0 sm:col-span-2">
-                <ProfileField
-                  label="Assigned Admin ID"
-                  value={currentProfile.adminId}
-                  mono
-                />
-              </div>
-            )}
           </div>
         )}
 
         {role === 'ADMIN' && currentProfile && (
           <div className="space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <ProfileField label="Account Role" value={currentProfile.role} />
-              <ProfileField label="Admin ID" value={currentProfile.id} mono />
-            </div>
-            <p className="dcp-surface-recessed rounded-2xl px-4 py-3 text-xs text-[#E9D9CA]/75">
-              Admin accounts authenticate with an institutional secret code and
-              do not store separate name or email fields.
-            </p>
+            <ProfileField label="Account Role" value={currentProfile.role} />
           </div>
         )}
-
-        <p className="text-[11px] font-medium text-[#E9D9CA]/45">
-          Read-only account summary from{' '}
-          <span className="font-mono">/auth/me</span>
-        </p>
       </section>
     </div>
   );
