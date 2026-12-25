@@ -1,4 +1,4 @@
-# DCP – Digital Complaint & Escalation Platform
+# DCP – DTSS Complaint Portal
 
 ## One-Command Startup (Docker Compose)
 
