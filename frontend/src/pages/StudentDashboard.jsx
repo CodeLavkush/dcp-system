@@ -105,14 +105,6 @@ export default function StudentDashboard() {
     }
   };
 
-  const fullName = [user?.firstName, user?.lastName].filter(Boolean).join(' ');
-  const profileBits = [
-    fullName || null,
-    user?.rollNo ? `Roll #${user.rollNo}` : null,
-    user?.department,
-    user?.course,
-  ].filter(Boolean);
-
   return (
     <div ref={containerRef} className="space-y-5">
       {/* Reference-style Hero Card + Overlapping Floating Pill */}
@@ -131,11 +123,6 @@ export default function StudentDashboard() {
                   submitted complaints
                 </span>
               </div>
-              {profileBits.length > 0 && (
-                <p className="mt-2 break-words text-xs font-semibold text-[#4D6080]">
-                  {profileBits.join(' • ')}
-                </p>
-              )}
             </div>
 
             <div className="mt-6 flex flex-wrap items-center gap-2.5">
@@ -291,7 +278,6 @@ export default function StudentDashboard() {
                 issue={issue}
                 viewerRole={user?.role}
                 showDescription
-                showId
                 detailLabel="View Receipt"
                 onOpenDetail={openIssueDetail}
                 footerActions={
