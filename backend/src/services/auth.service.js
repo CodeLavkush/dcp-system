@@ -1,9 +1,14 @@
 import prismaClient from '../db/index.js';
+import defaultEnv, { getAdminSecretConfigError } from '../config/env.js';
 import ApiError from '../utils/ApiError.js';
-import { USER_ROLES } from '../utils/constants.js';
+import { SINGLETON_ADMIN_ID, USER_ROLES } from '../utils/constants.js';
 import { getRemainingTtlSeconds, signAccessToken } from '../utils/jwt.js';
-import logger from '../utils/logger.js';
-import { hashSecret, verifySecret } from '../utils/password.js';
+import {
+  computeAdminCredentialFingerprint,
+  hashSecret,
+  verifySecret,
+  verifyTimingSafeSecret,
+} from '../utils/password.js';
 import {
   formatAdmin,
   formatStudent,
@@ -101,7 +106,7 @@ export async function loginWorker(payload, deps = {}) {
   // Re-verify worker existence and password hash after bcrypt so concurrent deletion or password reset cannot issue a stale token.
   const currentWorker = await db.worker.findUnique({
     where: { id: worker.id },
-    select: { id: true, password: true, admin_id: true },
+    select: { id: true, password: true },
   });
   if (
     !currentWorker ||
@@ -114,7 +119,6 @@ export async function loginWorker(payload, deps = {}) {
     {
       sub: worker.id,
       role: USER_ROLES.WORKER,
-      adminId: currentWorker.admin_id ?? worker.admin_id,
     },
     {
       expiresIn: deps.env?.JWT_EXPIRES_IN,
@@ -128,56 +132,36 @@ export async function loginWorker(payload, deps = {}) {
   };
 }
 
-const MAX_ADMIN_LOGIN_SCAN = 25;
-
 export async function loginAdmin(payload, deps = {}) {
-  const db = deps.prisma || prismaClient;
-  let matchedAdmin = null;
-
-  if (payload.adminId) {
-    const admin = await db.admin.findUnique({
-      where: { id: payload.adminId },
-      select: { id: true, secret_code: true },
-    });
-    if (admin && (await verifySecret(payload.secretCode, admin.secret_code))) {
-      matchedAdmin = admin;
-    }
-  } else {
-    const admins = await db.admin.findMany({
-      select: { id: true, secret_code: true },
-      orderBy: { id: 'asc' },
-      take: MAX_ADMIN_LOGIN_SCAN,
-    });
-    if (admins.length >= MAX_ADMIN_LOGIN_SCAN) {
-      logger.warn('Admin login scan reached bounded cap; specify adminId explicitly', {
-        cap: MAX_ADMIN_LOGIN_SCAN,
-      });
-    }
-    for (const admin of admins) {
-      if (await verifySecret(payload.secretCode, admin.secret_code)) {
-        matchedAdmin = admin;
-        break;
-      }
-    }
+  const appEnv = deps.env || defaultEnv;
+  const configError = getAdminSecretConfigError(appEnv);
+  if (configError) {
+    throw new ApiError(503, 'Admin authentication is not configured');
   }
 
-  if (!matchedAdmin) {
+  if (!verifyTimingSafeSecret(payload.secretCode, appEnv.ADMIN_SECRET_CODE)) {
     throw new ApiError(401, 'Invalid admin credentials');
   }
 
+  const credFp = computeAdminCredentialFingerprint(
+    appEnv.ADMIN_SECRET_CODE,
+    appEnv.JWT_SECRET
+  );
+
   const { token } = signAccessToken(
     {
-      sub: matchedAdmin.id,
+      sub: SINGLETON_ADMIN_ID,
       role: USER_ROLES.ADMIN,
+      credFp,
     },
     {
-      expiresIn: deps.env?.JWT_EXPIRES_IN,
-      secret: deps.env?.JWT_SECRET,
+      expiresIn: appEnv.JWT_EXPIRES_IN,
+      secret: appEnv.JWT_SECRET,
     }
   );
 
   return {
-    user: formatAdmin(matchedAdmin),
+    user: formatAdmin(),
     accessToken: token,
   };
 }
@@ -218,13 +202,10 @@ export async function getCurrentUser(user, deps = {}) {
       return formatWorker(worker, { includeAuthRole: true });
     }
     case USER_ROLES.ADMIN: {
-      const admin = await db.admin.findUnique({
-        where: { id: user.id },
-      });
-      if (!admin) {
-        throw new ApiError(401, 'Admin account no longer exists');
+      if (user.id !== SINGLETON_ADMIN_ID) {
+        throw new ApiError(401, 'Admin session is no longer valid');
       }
-      return formatAdmin(admin);
+      return formatAdmin();
     }
     default:
       throw new ApiError(401, 'Unsupported authentication role');

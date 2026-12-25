@@ -1,5 +1,7 @@
 import ApiError from '../utils/ApiError.js';
+import { SINGLETON_ADMIN_ID, USER_ROLES } from '../utils/constants.js';
 import { verifyAccessToken } from '../utils/jwt.js';
+import { verifyAdminCredentialFingerprint } from '../utils/password.js';
 import env from '../config/env.js';
 import * as defaultTokenBlacklist from '../services/tokenBlacklist.service.js';
 
@@ -57,6 +59,25 @@ export async function authenticate(req, _res, next) {
       throw new ApiError(401, 'Invalid or expired authentication token');
     }
 
+    if (decoded.role === USER_ROLES.ADMIN) {
+      if (decoded.sub !== SINGLETON_ADMIN_ID) {
+        throw new ApiError(401, 'Session is no longer valid; please sign in again');
+      }
+      if (
+        !appEnv.ADMIN_SECRET_CODE ||
+        !verifyAdminCredentialFingerprint(
+          decoded.credFp,
+          appEnv.ADMIN_SECRET_CODE,
+          appEnv.JWT_SECRET
+        )
+      ) {
+        throw new ApiError(
+          401,
+          'Admin credentials changed; please sign in again'
+        );
+      }
+    }
+
     const tokenBlacklistSvc =
       req.app?.locals?.services?.tokenBlacklist || defaultTokenBlacklist;
     if (await tokenBlacklistSvc.isTokenRevoked(decoded.jti, { env: appEnv })) {
@@ -84,7 +105,6 @@ export async function authenticate(req, _res, next) {
     req.user = {
       id: decoded.sub,
       role: decoded.role,
-      adminId: decoded.adminId || null,
       jti: decoded.jti,
       exp: decoded.exp,
       authAtMs: tokenIssuedMs,

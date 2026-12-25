@@ -91,7 +91,7 @@ export const authPaths = {
       tags: ['Auth'],
       summary: 'Admin login via secret code',
       description:
-        'Authenticates a provisioned Admin using `secretCode` (and optional `adminId`). Admin accounts are provisioned via CLI/seed rather than public registration.',
+        'Authenticates the singleton Admin account using `ADMIN_SECRET_CODE` configured in `backend/.env`.',
       security: [],
       requestBody: {
         required: true,

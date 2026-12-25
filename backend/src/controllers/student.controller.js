@@ -12,7 +12,7 @@ export async function listRooms(req, res) {
   const issueService = getIssueService(req);
   const query = {
     ...(req.validated?.query || {}),
-    ...(req.user?.role === USER_ROLES.ADMIN ? { adminId: req.user.id } : {}),
+    ...(req.user?.role === USER_ROLES.ADMIN ? { isAdminView: true } : {}),
   };
   const result = await issueService.listRooms(query, {
     env: getRequestEnv(req, env),
@@ -25,8 +25,7 @@ export async function getRoomWorkers(req, res) {
   const result = await issueService.getRoomWorkers(
     req.validated.params.roomId,
     {
-      adminId:
-        req.user?.role === USER_ROLES.ADMIN ? req.user.id : undefined,
+      isAdminView: req.user?.role === USER_ROLES.ADMIN,
     },
     { env: getRequestEnv(req, env) }
   );

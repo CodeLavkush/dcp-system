@@ -12,7 +12,6 @@ import { getApiErrorMessage } from '../utils/formatters.js';
 
 export default function AdminAuthPage() {
   const [secretCode, setSecretCode] = useState('');
-  const [adminId, setAdminId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -50,7 +49,6 @@ export default function AdminAuthPage() {
     try {
       const result = await authApi.adminLogin({
         secretCode,
-        ...(adminId.trim() ? { adminId: adminId.trim() } : {}),
       });
 
       if (!result?.user?.role) {
@@ -134,27 +132,6 @@ export default function AdminAuthPage() {
                 onChange={(e) => setSecretCode(e.target.value)}
                 className="dcp-input"
                 placeholder="Enter admin secret code"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="admin-id"
-                className="mb-1 block text-xs font-semibold text-[#E9D9CA]/85"
-              >
-                Admin ID{' '}
-                <span className="font-normal text-[#E9D9CA]/55">
-                  (optional)
-                </span>
-              </label>
-              <input
-                id="admin-id"
-                type="text"
-                autoComplete="off"
-                value={adminId}
-                onChange={(e) => setAdminId(e.target.value)}
-                className="dcp-input"
-                placeholder="UUID if multiple admins exist"
               />
             </div>
 

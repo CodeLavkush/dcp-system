@@ -4,6 +4,8 @@ export const USER_ROLES = Object.freeze({
   ADMIN: 'ADMIN',
 });
 
+export const SINGLETON_ADMIN_ID = 'admin';
+
 export const BUILDING_TYPES = Object.freeze(['OLD', 'NEW']);
 
 export const COURSES = Object.freeze([

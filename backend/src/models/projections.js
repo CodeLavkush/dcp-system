@@ -3,7 +3,11 @@ import {
   buildCanonicalIssueImageUrl,
   extractIssueFileName,
 } from '../services/storage.service.js';
-import { USER_ROLES, WORKFLOW_STATES } from '../utils/constants.js';
+import {
+  SINGLETON_ADMIN_ID,
+  USER_ROLES,
+  WORKFLOW_STATES,
+} from '../utils/constants.js';
 
 export const STUDENT_SAFE_SELECT = Object.freeze({
   id: true,
@@ -23,7 +27,6 @@ export const STUDENT_WORKER_VIEW_SELECT = Object.freeze({
 
 export const WORKER_SAFE_SELECT = Object.freeze({
   id: true,
-  admin_id: true,
   first_name: true,
   last_name: true,
   email: true,
@@ -85,7 +88,6 @@ export function formatWorker(worker, options = {}) {
 
   const base = {
     id: worker.id,
-    adminId: worker.admin_id,
     firstName: worker.first_name,
     lastName: worker.last_name,
     email: worker.email,
@@ -95,7 +97,6 @@ export function formatWorker(worker, options = {}) {
   if (options.includeAuthRole) {
     return {
       id: worker.id,
-      adminId: worker.admin_id,
       firstName: worker.first_name,
       lastName: worker.last_name,
       email: worker.email,
@@ -107,11 +108,10 @@ export function formatWorker(worker, options = {}) {
   return base;
 }
 
-export function formatAdmin(admin) {
-  if (!admin) return null;
+export function formatAdmin() {
   return {
-    id: admin.id,
-    role: 'ADMIN',
+    id: SINGLETON_ADMIN_ID,
+    role: USER_ROLES.ADMIN,
   };
 }
 
@@ -133,7 +133,6 @@ export function formatRoom(room, workers = undefined, options = {}) {
 
   return {
     id: room.id,
-    adminId: room.admin_id,
     roomNo: room.room_no ?? null,
     roomType: room.room_type,
     floorNo: room.floor_no,
@@ -149,7 +148,6 @@ export function formatEscalationConfig(config) {
   if (!config) return null;
   return {
     id: config.id,
-    adminId: config.admin_id,
     middleLevel: config.middle_level,
     topLevel: config.top_level,
     issueDuration:

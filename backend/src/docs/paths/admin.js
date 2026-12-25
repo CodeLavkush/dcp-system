@@ -277,7 +277,7 @@ export const adminPaths = {
       tags: ['Admin - Escalation Config'],
       summary: 'Configure authority emails and common escalation duration',
       description:
-        'Upserts `Escalation_config` for the Admin. `issueDuration` (in seconds) is used for both middle-level and top-level escalation intervals.',
+        'Upserts the singleton `Escalation_config`. `issueDuration` (in seconds) is used for both middle-level and top-level escalation intervals.',
       security: [{ bearerAuth: [] }, { cookieAuth: [] }],
       requestBody: {
         required: true,

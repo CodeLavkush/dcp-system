@@ -7,7 +7,6 @@ import { createMockPrisma } from './helpers/mockPrisma.js';
 
 describe('Escalation & Email Background Worker Logic', () => {
   let mockPrisma;
-  let admin;
   let room;
   let student;
   let issue;
@@ -18,12 +17,11 @@ describe('Escalation & Email Background Worker Logic', () => {
     mockPrisma = createMockPrisma();
     sentEmails = [];
 
-    admin = await mockPrisma.admin.create({ data: { secret_code: 'hashed-secret' } });
     await mockPrisma.escalation_config.upsert({
-      where: { admin_id: admin.id },
+      where: { singleton_key: 1 },
       update: {},
       create: {
-        admin_id: admin.id,
+        singleton_key: 1,
         middle_level: 'hod@example.com',
         top_level: 'principal@example.com',
         issue_duration: BigInt(86400),
@@ -32,7 +30,6 @@ describe('Escalation & Email Background Worker Logic', () => {
 
     room = await mockPrisma.room.create({
       data: {
-        admin_id: admin.id,
         room_no: 301,
         room_type: 'CLASSROOM',
         floor_no: 3,
@@ -241,11 +238,15 @@ describe('Escalation & Email Background Worker Logic', () => {
         sendEscalationEmail: async (level, recipientEmail, targetIssue) => {
           authorityEmails.push({ level, recipientEmail, issueId: targetIssue.id });
         },
-        sendAdminEscalatedNoticeEmail: async (level, targetIssue) => {
+        sendAdminEscalatedNoticeEmail: async (
+          level,
+          targetIssue,
+          escalationConfig
+        ) => {
           adminNotices.push({
             level,
             issueId: targetIssue.id,
-            duration: targetIssue.room?.admin?.escalation_config?.issue_duration,
+            duration: escalationConfig?.issue_duration,
           });
         },
       }

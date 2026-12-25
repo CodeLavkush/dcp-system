@@ -63,7 +63,6 @@ function sortByOrderBy(rows, orderBy) {
 
 export function createMockPrisma() {
   const store = {
-    admins: [],
     students: [],
     workers: [],
     rooms: [],
@@ -78,15 +77,7 @@ export function createMockPrisma() {
 
     if (include.room) {
       const room = store.rooms.find((r) => r.id === issue.room_id) || null;
-      if (room && typeof include.room === 'object' && include.room.include?.admin) {
-        const admin = store.admins.find((a) => a.id === room.admin_id) || null;
-        const escalation_config = admin
-          ? store.escalationConfigs.find((c) => c.admin_id === admin.id) || null
-          : null;
-        copy.room = { ...room, admin: admin ? { ...admin, escalation_config } : null };
-      } else {
-        copy.room = room ? { ...room } : null;
-      }
+      copy.room = room ? { ...room } : null;
     }
 
     if (include.worker) {
@@ -118,24 +109,6 @@ export function createMockPrisma() {
     _store: store,
     $queryRaw: async () => [{ '?column?': 1 }],
     $transaction: async (fn) => fn(db),
-
-    admin: {
-      findMany: async ({ select, orderBy, skip = 0, take } = {}) => {
-        const ordered = orderBy
-          ? sortByOrderBy(store.admins, orderBy)
-          : store.admins;
-        const sliced =
-          take !== undefined ? ordered.slice(skip, skip + take) : ordered;
-        return sliced.map((a) => applySelect(a, select));
-      },
-      findUnique: async ({ where }) =>
-        store.admins.find((a) => a.id === where.id || a.secret_code === where.secret_code) || null,
-      create: async ({ data }) => {
-        const row = { id: data.id || crypto.randomUUID(), ...data };
-        store.admins.push(row);
-        return { ...row };
-      },
-    },
 
     student: {
       findUnique: async ({ where, select }) => {
@@ -199,18 +172,9 @@ export function createMockPrisma() {
         const sliced = take !== undefined ? filtered.slice(skip, skip + take) : filtered;
         return sliced.map((r) => applySelect(r, select));
       },
-      findUnique: async ({ where, include }) => {
+      findUnique: async ({ where }) => {
         const room = store.rooms.find((r) => r.id === where.id) || null;
-        if (!room) return null;
-        const copy = { ...room };
-        if (include?.admin) {
-          const admin = store.admins.find((a) => a.id === room.admin_id) || null;
-          const escalation_config = admin
-            ? store.escalationConfigs.find((c) => c.admin_id === admin.id) || null
-            : null;
-          copy.admin = admin ? { ...admin, escalation_config } : null;
-        }
-        return copy;
+        return room ? { ...room } : null;
       },
       create: async ({ data }) => {
         const row = {
@@ -304,13 +268,23 @@ export function createMockPrisma() {
     },
 
     escalation_config: {
-      findUnique: async ({ where }) =>
-        store.escalationConfigs.find(
-          (c) => c.id === where.id || c.admin_id === where.admin_id
-        ) || null,
+      findUnique: async ({ where } = {}) => {
+        const found = store.escalationConfigs.find(
+          (c) =>
+            (where?.id !== undefined && c.id === where.id) ||
+            (where?.singleton_key !== undefined &&
+              c.singleton_key === where.singleton_key)
+        );
+        return found ? { ...found } : null;
+      },
+      findFirst: async () =>
+        store.escalationConfigs[0] ? { ...store.escalationConfigs[0] } : null,
       upsert: async ({ where, update, create }) => {
+        const key = where?.singleton_key ?? 1;
         const idx = store.escalationConfigs.findIndex(
-          (c) => c.admin_id === where.admin_id
+          (c) =>
+            (where?.id !== undefined && c.id === where.id) ||
+            c.singleton_key === key
         );
         if (idx !== -1) {
           store.escalationConfigs[idx] = {
@@ -319,7 +293,7 @@ export function createMockPrisma() {
           };
           return { ...store.escalationConfigs[idx] };
         }
-        const row = { id: crypto.randomUUID(), ...create };
+        const row = { id: crypto.randomUUID(), singleton_key: 1, ...create };
         store.escalationConfigs.push(row);
         return { ...row };
       },

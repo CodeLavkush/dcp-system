@@ -31,22 +31,19 @@ export async function processEscalationJob(job, deps = {}) {
   }
 
   // PostgreSQL is always the source of truth for complaint status.
-  const issue = await db.issue.findUnique({
-    where: { id: issueId },
-    include: {
-      room: {
-        include: {
-          admin: {
-            include: {
-              escalation_config: true,
-            },
-          },
-        },
+  const [issue, config] = await Promise.all([
+    db.issue.findUnique({
+      where: { id: issueId },
+      include: {
+        room: true,
+        student: true,
+        worker: true,
       },
-      student: true,
-      worker: true,
-    },
-  });
+    }),
+    db.escalation_config.findUnique({
+      where: { singleton_key: 1 },
+    }),
+  ]);
 
   if (!issue) {
     logger.info('Skipping escalation: issue not found in PostgreSQL', {
@@ -65,7 +62,6 @@ export async function processEscalationJob(job, deps = {}) {
     return { skipped: true, reason: `ISSUE_${issue.status}` };
   }
 
-  const config = issue.room?.admin?.escalation_config;
   const recipientEmail =
     level === ESCALATION_LEVELS.TOP ? config?.top_level : config?.middle_level;
 
@@ -73,7 +69,6 @@ export async function processEscalationJob(job, deps = {}) {
     logger.warn('Skipping escalation: authority email not configured', {
       issueId,
       level,
-      adminId: issue.room?.admin_id,
     });
     return { skipped: true, reason: 'RECIPIENT_NOT_CONFIGURED' };
   }
@@ -92,14 +87,14 @@ export async function processEscalationJob(job, deps = {}) {
 
   let emailSent = false;
   try {
-    await sendEmail(level, recipientEmail, issue);
+    await sendEmail(level, recipientEmail, issue, config);
     emailSent = true;
     await metadataSvc.markEscalationCompleted(issueId, level, recipientEmail, {
       env: appEnv,
     });
 
     if (level === ESCALATION_LEVELS.MIDDLE) {
-      const adminEmail = resolveAdminEmail(issue.room?.admin_id);
+      const adminEmail = resolveAdminEmail();
       const isPlaceholderAdmin =
         adminEmail && adminEmail.toLowerCase() === 'admin@example.com';
       const shouldNotifyAdmin =
@@ -112,7 +107,7 @@ export async function processEscalationJob(job, deps = {}) {
         const notifyAdmin =
           deps.sendAdminEscalatedNoticeEmail || sendAdminEscalatedNoticeEmail;
         try {
-          await notifyAdmin(level, issue);
+          await notifyAdmin(level, issue, config);
         } catch (adminNotifyErr) {
           logger.warn('Failed to send Stage 1 escalation copy to ADMIN_EMAIL', {
             issueId,
