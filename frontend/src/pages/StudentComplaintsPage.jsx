@@ -175,7 +175,6 @@ export default function StudentComplaintsPage() {
                 issue={issue}
                 viewerRole={user?.role}
                 showDescription
-                showId
                 detailLabel="View Receipt"
                 onOpenDetail={openIssueDetail}
                 footerActions={

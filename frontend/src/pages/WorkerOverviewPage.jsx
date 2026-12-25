@@ -125,15 +125,6 @@ export default function WorkerOverviewPage() {
     }
   };
 
-  const workerSummary = user
-    ? [
-        [user.firstName, user.lastName].filter(Boolean).join(' '),
-        user.workerRole,
-      ]
-        .filter(Boolean)
-        .join(' • ')
-    : 'Assigned complaints and live response timers.';
-
   const getOverdueHint = (s) => {
     if (!s || s.overdue === 0) return 'Past response deadline';
     const pendingEsc = Math.max(0, s.overdue - (s.escalatedOpen || 0));
@@ -197,9 +188,6 @@ export default function WorkerOverviewPage() {
               </p>
               <p className="mt-1 text-xs font-bold text-[#4D6080]">
                 open assigned complaints
-              </p>
-              <p className="mt-2 text-xs font-medium text-[#4D6080]/85">
-                {workerSummary}
               </p>
             </div>
 

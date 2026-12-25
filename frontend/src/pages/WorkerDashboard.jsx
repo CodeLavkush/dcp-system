@@ -127,15 +127,11 @@ export default function WorkerDashboard() {
     setPage(nextPage);
   };
 
-  const workerSummary = user
-    ? `${[user.firstName, user.lastName].filter(Boolean).join(' ')}${user.email ? ` • ${user.email}` : ''}${user.workerRole ? ` • ${user.workerRole}` : ''}`
-    : 'Track your assigned complaints and live escalation timers.';
-
   return (
     <div className="space-y-5">
       <PageHeader
         title="Worker Assigned Complaints"
-        subtitle={workerSummary}
+        subtitle="Track your assigned complaints and live escalation timers."
         actions={
           <>
             <select

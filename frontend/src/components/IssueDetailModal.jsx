@@ -135,11 +135,6 @@ export default function IssueDetailModal({
             <h3 className="truncate text-base font-extrabold tracking-tight sm:text-lg">
               Complaint Receipt
             </h3>
-            {issue && (
-              <p className="text-[11px] font-medium text-[#E9D9CA]/65">
-                #{issue.id.slice(0, 8).toUpperCase()}
-              </p>
-            )}
           </div>
 
           <button
@@ -166,7 +161,7 @@ export default function IssueDetailModal({
               >
                 <div className="mb-3 flex justify-center">
                   <span className="rounded-full bg-[#4D6080] px-5 py-1.5 text-xs font-bold tracking-wide text-[#E9D9CA] shadow-inner">
-                    Receipt #{issue.id.slice(0, 6).toUpperCase()}
+                    Receipt
                   </span>
                 </div>
 
