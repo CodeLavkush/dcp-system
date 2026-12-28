@@ -1,18 +1,17 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  PutObjectCommand,
-  S3Client,
-} from '@aws-sdk/client-s3';
-import env from '../config/env.js';
+import { createClient } from '@supabase/supabase-js';
+import env, {
+  isPlaceholderSupabaseValue,
+  isValidSupabaseBucketName,
+} from '../config/env.js';
 import ApiError from '../utils/ApiError.js';
 import { ALLOWED_IMAGE_MIMES } from '../utils/constants.js';
 import logger from '../utils/logger.js';
 import { verifyImageMagicBytes } from '../middlewares/upload.middleware.js';
+
+export const SUPABASE_STORAGE_PROVIDER = 'supabase';
 
 const MIME_TO_EXT = Object.freeze({
   'image/jpeg': 'jpg',
@@ -33,12 +32,6 @@ export const SAFE_ISSUE_FILENAME_REGEX =
   /^[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|gif)$/;
 export const SAFE_ISSUE_OBJECT_KEY_REGEX =
   /^issues\/([a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|gif))$/;
-
-const DEFAULT_LOCAL_UPLOAD_DIR = path.resolve(
-  process.cwd(),
-  'uploads',
-  'issues'
-);
 
 export function extractIssueFileName(fileNameOrKey) {
   if (typeof fileNameOrKey !== 'string') {
@@ -63,10 +56,31 @@ export function buildCanonicalIssueImageUrl(objectKeyOrFileName, appEnv = env) {
     : `/api/v1/uploads/issues/${fileName}`;
 }
 
+export function resolveRecordStorageProvider(record) {
+  if (!record || typeof record !== 'object') {
+    return null;
+  }
+  if (typeof record.storageProvider === 'string' && record.storageProvider.trim()) {
+    return record.storageProvider.trim().toLowerCase();
+  }
+  if (
+    typeof record.url === 'string' &&
+    /r2\.dev|cloudflarestorage\.com/i.test(record.url)
+  ) {
+    return 'r2';
+  }
+  return null;
+}
+
+export function isLegacyUnsupportedProvider(provider) {
+  return Boolean(provider && String(provider).trim().toLowerCase() !== SUPABASE_STORAGE_PROVIDER);
+}
+
 function resolveSafeImageMimeType(contentType, fileName) {
-  const raw = typeof contentType === 'string'
-    ? contentType.split(';')[0].trim().toLowerCase()
-    : '';
+  const raw =
+    typeof contentType === 'string'
+      ? contentType.split(';')[0].trim().toLowerCase()
+      : '';
   if (ALLOWED_IMAGE_MIMES.includes(raw)) {
     return raw;
   }
@@ -74,29 +88,31 @@ function resolveSafeImageMimeType(contentType, fileName) {
   return EXT_TO_MIME[ext] || 'application/octet-stream';
 }
 
-function resolveLocalImagePath(fileName, uploadDir = DEFAULT_LOCAL_UPLOAD_DIR) {
-  const safeName = extractIssueFileName(fileName);
-  if (!safeName || safeName !== fileName) {
-    throw new ApiError(400, 'Invalid image filename');
+function isSupabaseNotFoundError(err) {
+  if (!err) {
+    return false;
   }
-  const resolvedDir = path.resolve(uploadDir);
-  const resolvedPath = path.resolve(resolvedDir, safeName);
-  if (!resolvedPath.startsWith(resolvedDir + path.sep)) {
-    throw new ApiError(400, 'Invalid image path');
+  const msg = String(err?.message || '');
+  if (
+    err?.code === 'NoSuchBucket' ||
+    /no such bucket|bucket not found|specified bucket does not exist/i.test(msg)
+  ) {
+    return false;
   }
-  return resolvedPath;
-}
-
-function isR2NotFoundError(err) {
   return (
+    err?.status === 404 ||
+    err?.statusCode === 404 ||
+    String(err?.statusCode || '') === '404' ||
+    err?.code === 'NoSuchKey' ||
     err?.name === 'NoSuchKey' ||
-    err?.Code === 'NoSuchKey' ||
-    err?.name === 'NotFound' ||
-    err?.$metadata?.httpStatusCode === 404
+    err?.error === 'not_found' ||
+    /object not found|resource was not found|no such key|does not exist/i.test(
+      msg
+    )
   );
 }
 
-async function normalizeS3BodyToAssetPayload(body) {
+async function normalizeAssetPayload(body) {
   if (!body) {
     return null;
   }
@@ -113,51 +129,127 @@ async function normalizeS3BodyToAssetPayload(body) {
     const bytes = await body.transformToByteArray();
     return { buffer: Buffer.from(bytes) };
   }
+  if (typeof body.arrayBuffer === 'function') {
+    const ab = await body.arrayBuffer();
+    return { buffer: Buffer.from(ab) };
+  }
   return null;
+}
+
+function isValidDirectSupabaseConfig(appEnv) {
+  const url = String(appEnv?.SUPABASE_URL || '').trim();
+  const key = String(appEnv?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const bucket = String(appEnv?.SUPABASE_STORAGE_BUCKET || '').trim();
+  if (!url || !key || !bucket) {
+    return false;
+  }
+  if (isPlaceholderSupabaseValue(url) || isPlaceholderSupabaseValue(key)) {
+    return false;
+  }
+  if (!isValidSupabaseBucketName(bucket)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    if (appEnv?.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function createStorageService(defaultOptions = {}) {
   const baseEnv = defaultOptions.env || env;
-  const localUploadDir = defaultOptions.localUploadDir
-    ? path.resolve(defaultOptions.localUploadDir)
-    : DEFAULT_LOCAL_UPLOAD_DIR;
+  let cachedSupabaseClient = null;
+  let cachedSupabaseSignature = '';
 
-  let cachedS3Client = null;
-  let cachedR2Signature = '';
-
-  function getR2Client(appEnv, options = {}) {
-    if (options.r2Client) {
-      return options.r2Client;
+  function getSupabaseClient(appEnv, options = {}) {
+    if (options.supabaseClient) {
+      return options.supabaseClient;
     }
-    if (defaultOptions.r2Client) {
-      return defaultOptions.r2Client;
+    if (defaultOptions.supabaseClient) {
+      return defaultOptions.supabaseClient;
     }
-    if (typeof defaultOptions.getR2Client === 'function') {
-      return defaultOptions.getR2Client(appEnv);
+    if (typeof defaultOptions.getSupabaseClient === 'function') {
+      return defaultOptions.getSupabaseClient(appEnv);
     }
 
-    const signature = `${appEnv.R2_REGION}|${appEnv.R2_ENDPOINT}|${appEnv.R2_ACCESS_KEY_ID}`;
-    if (!cachedS3Client || cachedR2Signature !== signature) {
-      cachedS3Client = new S3Client({
-        region: appEnv.R2_REGION || 'auto',
-        endpoint: appEnv.R2_ENDPOINT,
-        credentials: {
-          accessKeyId: appEnv.R2_ACCESS_KEY_ID,
-          secretAccessKey: appEnv.R2_SECRET_ACCESS_KEY,
-        },
-      });
-      cachedR2Signature = signature;
+    if (!isValidDirectSupabaseConfig(appEnv)) {
+      throw new ApiError(
+        500,
+        'Supabase Storage configuration is missing or incomplete'
+      );
     }
-    return cachedS3Client;
+
+    const keyDigest = crypto
+      .createHash('sha256')
+      .update(String(appEnv.SUPABASE_SERVICE_ROLE_KEY || ''))
+      .digest('hex');
+    const timeoutMs =
+      options.requestTimeoutMs ?? defaultOptions.requestTimeoutMs ?? 30000;
+    const customFetch = options.fetch || defaultOptions.fetch;
+    const signature = `${appEnv.SUPABASE_URL}|${keyDigest}|${timeoutMs}|${Boolean(customFetch)}`;
+    if (!cachedSupabaseClient || cachedSupabaseSignature !== signature) {
+      const baseFetch = customFetch || globalThis.fetch;
+      const boundedFetch =
+        typeof baseFetch === 'function' && timeoutMs > 0
+          ? (input, init = {}) => {
+              const timeoutSignal = AbortSignal.timeout(timeoutMs);
+              const signal = init?.signal
+                ? AbortSignal.any([init.signal, timeoutSignal])
+                : timeoutSignal;
+              return baseFetch(input, { ...init, signal });
+            }
+          : baseFetch;
+
+      cachedSupabaseClient = createClient(
+        appEnv.SUPABASE_URL,
+        appEnv.SUPABASE_SERVICE_ROLE_KEY,
+        {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          },
+          ...(boundedFetch ? { global: { fetch: boundedFetch } } : {}),
+        }
+      );
+      cachedSupabaseSignature = signature;
+    }
+    return cachedSupabaseClient;
   }
 
-  function hasUsableR2Config(appEnv, options = {}) {
+  function hasUsableSupabaseConfig(appEnv, options = {}) {
+    const bucketName = String(appEnv?.SUPABASE_STORAGE_BUCKET || '').trim();
+    if (!isValidSupabaseBucketName(bucketName)) {
+      return false;
+    }
+    if (
+      options.supabaseClient ||
+      defaultOptions.supabaseClient ||
+      defaultOptions.getSupabaseClient
+    ) {
+      return true;
+    }
     return Boolean(
-      options.r2Client ||
-        defaultOptions.r2Client ||
-        defaultOptions.getR2Client ||
-        appEnv?.HAS_R2_CONFIG
+      appEnv?.HAS_SUPABASE_CONFIG || isValidDirectSupabaseConfig(appEnv)
     );
+  }
+
+  function getSupabaseBucketApi(appEnv, options = {}) {
+    if (!hasUsableSupabaseConfig(appEnv, options)) {
+      throw new ApiError(
+        500,
+        'Supabase Storage configuration is missing or incomplete'
+      );
+    }
+    const client = getSupabaseClient(appEnv, options);
+    return client.storage.from(appEnv.SUPABASE_STORAGE_BUCKET);
   }
 
   async function uploadIssueImage(file, options = {}) {
@@ -199,56 +291,40 @@ export function createStorageService(defaultOptions = {}) {
 
     const objectKey = `issues/${fileName}`;
     const canonicalUrl = buildCanonicalIssueImageUrl(fileName, appEnv);
+    const bucket = getSupabaseBucketApi(appEnv, options);
 
-    if (appEnv.STORAGE_DRIVER === 'r2') {
-      if (!hasUsableR2Config(appEnv, options)) {
-        throw new ApiError(
-          500,
-          'Cloudflare R2 storage driver selected, but R2 configuration is incomplete'
-        );
+    try {
+      const result = await bucket.upload(objectKey, file.buffer, {
+        contentType: file.mimetype,
+        upsert: false,
+      });
+      if (result?.error) {
+        throw result.error;
       }
-
-      const client = getR2Client(appEnv, options);
-      try {
-        await client.send(
-          new PutObjectCommand({
-            Bucket: appEnv.R2_BUCKET_NAME,
-            Key: objectKey,
-            Body: file.buffer,
-            ContentType: file.mimetype,
-            ContentLength: file.size,
-          })
-        );
-      } catch (err) {
-        logger.error('Failed to upload complaint image to Cloudflare R2', {
-          objectKey,
-          error: err?.message,
-        });
-        throw new ApiError(
-          502,
-          'Unable to store uploaded image in object storage'
-        );
+      if (!result || !result.data || typeof result.data.path !== 'string') {
+        throw new Error('Unexpected response from Supabase Storage upload');
       }
-
-      return {
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      logger.error('Failed to upload complaint image to Supabase Storage', {
         objectKey,
-        url: canonicalUrl,
-        mimeType: file.mimetype,
-        size: file.size,
-        storageProvider: 'r2',
-      };
+        statusCode: err?.statusCode || err?.status,
+        error: err?.message,
+      });
+      throw new ApiError(
+        502,
+        'Unable to store uploaded image in object storage'
+      );
     }
-
-    await fs.mkdir(localUploadDir, { recursive: true });
-    const destination = resolveLocalImagePath(fileName, localUploadDir);
-    await fs.writeFile(destination, file.buffer);
 
     return {
       objectKey,
       url: canonicalUrl,
       mimeType: file.mimetype,
       size: file.size,
-      storageProvider: 'local',
+      storageProvider: SUPABASE_STORAGE_PROVIDER,
     };
   }
 
@@ -259,78 +335,54 @@ export function createStorageService(defaultOptions = {}) {
       throw new ApiError(400, 'Invalid image filename');
     }
 
-    const provider =
-      options.storageProvider ||
-      (appEnv.STORAGE_DRIVER === 'r2' ? 'r2' : 'local');
-
-    if (provider === 'r2') {
-      if (!hasUsableR2Config(appEnv, options)) {
-        throw new ApiError(
-          500,
-          'Cloudflare R2 storage driver selected, but R2 configuration is incomplete'
-        );
-      }
-
-      const client = getR2Client(appEnv, options);
-      const objectKey = `issues/${fileName}`;
-
-      try {
-        const result = await client.send(
-          new GetObjectCommand({
-            Bucket: appEnv.R2_BUCKET_NAME,
-            Key: objectKey,
-          })
-        );
-
-        const assetPayload = await normalizeS3BodyToAssetPayload(result?.Body);
-        if (!assetPayload) {
-          throw new ApiError(404, 'Uploaded image not found');
-        }
-
-        return {
-          ...assetPayload,
-          mimeType: resolveSafeImageMimeType(result?.ContentType, fileName),
-          contentLength:
-            typeof result?.ContentLength === 'number'
-              ? result.ContentLength
-              : assetPayload.buffer
-                ? assetPayload.buffer.length
-                : undefined,
-        };
-      } catch (err) {
-        if (err instanceof ApiError) {
-          throw err;
-        }
-        if (isR2NotFoundError(err)) {
-          throw new ApiError(404, 'Uploaded image not found');
-        }
-        logger.error('Failed to stream complaint image from Cloudflare R2', {
-          objectKey,
-          error: err?.message,
-        });
-        throw new ApiError(502, 'Unable to retrieve uploaded image');
-      }
+    if (isLegacyUnsupportedProvider(options.storageProvider)) {
+      throw new ApiError(
+        410,
+        'Uploaded image is unavailable because legacy storage is no longer supported'
+      );
     }
 
-    const resolvedPath = resolveLocalImagePath(fileName, localUploadDir);
+    const bucket = getSupabaseBucketApi(appEnv, options);
+    const objectKey = `issues/${fileName}`;
+
     try {
-      const buffer = await fs.readFile(resolvedPath);
-      const ext = path.extname(fileName).toLowerCase();
-      return {
-        buffer,
-        mimeType: EXT_TO_MIME[ext] || 'application/octet-stream',
-        contentLength: buffer.length,
-      };
-    } catch (err) {
-      if (err.code === 'ENOENT') {
+      const result = await bucket.download(objectKey);
+      if (result?.error) {
+        throw result.error;
+      }
+      if (!result || result.data === null || result.data === undefined) {
         throw new ApiError(404, 'Uploaded image not found');
       }
-      throw err;
-    }
-  }
 
-  async function readLocalIssueImage(fileName, options = {}) {
-    return readIssueImage(fileName, { ...options, storageProvider: 'local' });
+      const assetPayload = await normalizeAssetPayload(result.data);
+      if (!assetPayload) {
+        throw new Error('Unexpected payload format from Supabase Storage download');
+      }
+
+      return {
+        ...assetPayload,
+        mimeType: resolveSafeImageMimeType(result.data?.type, fileName),
+        contentLength:
+          typeof result.data?.size === 'number'
+            ? result.data.size
+            : assetPayload.buffer
+              ? assetPayload.buffer.length
+              : undefined,
+      };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      if (isSupabaseNotFoundError(err)) {
+        throw new ApiError(404, 'Uploaded image not found');
+      }
+      logger.error('Failed to retrieve complaint image from Supabase Storage', {
+        objectKey,
+        statusCode: err?.statusCode || err?.status,
+        error: err?.message,
+      });
+      throw new ApiError(502, 'Unable to retrieve uploaded image');
+    }
   }
 
   async function deleteIssueImage(fileNameOrKey, options = {}) {
@@ -341,56 +393,143 @@ export function createStorageService(defaultOptions = {}) {
     }
 
     const objectKey = `issues/${fileName}`;
-    const provider =
-      options.storageProvider ||
-      (appEnv.STORAGE_DRIVER === 'r2' ? 'r2' : 'local');
-
-    if (provider === 'r2') {
-      if (!hasUsableR2Config(appEnv, options)) {
-        throw new ApiError(
-          500,
-          'Cloudflare R2 storage driver selected, but R2 configuration is incomplete'
-        );
-      }
-
-      const client = getR2Client(appEnv, options);
-      try {
-        await client.send(
-          new DeleteObjectCommand({
-            Bucket: appEnv.R2_BUCKET_NAME,
-            Key: objectKey,
-          })
-        );
-        return { deleted: true, objectKey };
-      } catch (err) {
-        if (isR2NotFoundError(err)) {
-          return { deleted: true, objectKey, alreadyMissing: true };
-        }
-        logger.error('Failed to delete complaint image from Cloudflare R2', {
-          objectKey,
-          error: err?.message,
-        });
-        throw new ApiError(502, 'Unable to delete uploaded image from storage');
-      }
+    if (isLegacyUnsupportedProvider(options.storageProvider)) {
+      return { deleted: true, objectKey, legacySkipped: true };
     }
 
-    const resolvedPath = resolveLocalImagePath(fileName, localUploadDir);
+    const bucket = getSupabaseBucketApi(appEnv, options);
     try {
-      await fs.unlink(resolvedPath);
-      return { deleted: true, objectKey };
-    } catch (err) {
-      if (err.code === 'ENOENT') {
+      const result = await bucket.remove([objectKey]);
+      if (result?.error) {
+        throw result.error;
+      }
+      if (!result || typeof result !== 'object') {
+        throw new Error('Unexpected response from Supabase Storage delete');
+      }
+      if (Array.isArray(result.data) && result.data.length === 0) {
         return { deleted: true, objectKey, alreadyMissing: true };
       }
-      throw err;
+      return { deleted: true, objectKey };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      if (isSupabaseNotFoundError(err)) {
+        return { deleted: true, objectKey, alreadyMissing: true };
+      }
+      logger.error('Failed to delete complaint image from Supabase Storage', {
+        objectKey,
+        statusCode: err?.statusCode || err?.status,
+        error: err?.message,
+      });
+      throw new ApiError(502, 'Unable to delete uploaded image from storage');
+    }
+  }
+
+  async function issueImageExists(fileNameOrKey, options = {}) {
+    const appEnv = options.env || baseEnv;
+    const fileName = extractIssueFileName(fileNameOrKey);
+    if (!fileName) {
+      throw new ApiError(400, 'Invalid image filename');
+    }
+
+    const objectKey = `issues/${fileName}`;
+    if (isLegacyUnsupportedProvider(options.storageProvider)) {
+      return {
+        exists: false,
+        objectKey,
+        storageProvider: String(options.storageProvider),
+        legacyUnsupported: true,
+      };
+    }
+
+    const bucket = getSupabaseBucketApi(appEnv, options);
+    try {
+      if (typeof bucket.exists === 'function') {
+        const result = await bucket.exists(objectKey);
+        if (result?.error) {
+          if (isSupabaseNotFoundError(result.error)) {
+            return {
+              exists: false,
+              objectKey,
+              storageProvider: SUPABASE_STORAGE_PROVIDER,
+            };
+          }
+          throw result.error;
+        }
+        if (!result || typeof result.data !== 'boolean') {
+          throw new Error('Unexpected response from Supabase Storage exists check');
+        }
+        return {
+          exists: result.data,
+          objectKey,
+          storageProvider: SUPABASE_STORAGE_PROVIDER,
+        };
+      }
+
+      if (typeof bucket.info === 'function') {
+        const result = await bucket.info(objectKey);
+        if (result?.error) {
+          if (isSupabaseNotFoundError(result.error)) {
+            return {
+              exists: false,
+              objectKey,
+              storageProvider: SUPABASE_STORAGE_PROVIDER,
+            };
+          }
+          throw result.error;
+        }
+        if (!result || typeof result !== 'object') {
+          throw new Error('Unexpected response from Supabase Storage info check');
+        }
+        return {
+          exists: Boolean(result.data),
+          objectKey,
+          storageProvider: SUPABASE_STORAGE_PROVIDER,
+        };
+      }
+
+      const result = await bucket.list('issues', {
+        search: fileName,
+        limit: 10,
+      });
+      if (result?.error) {
+        throw result.error;
+      }
+      if (!result || !Array.isArray(result.data)) {
+        throw new Error('Unexpected response from Supabase Storage list check');
+      }
+      const matched = result.data.some((item) => item?.name === fileName);
+      return {
+        exists: matched,
+        objectKey,
+        storageProvider: SUPABASE_STORAGE_PROVIDER,
+      };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      if (isSupabaseNotFoundError(err)) {
+        return {
+          exists: false,
+          objectKey,
+          storageProvider: SUPABASE_STORAGE_PROVIDER,
+        };
+      }
+      logger.error('Failed to check image existence in Supabase Storage', {
+        objectKey,
+        statusCode: err?.statusCode || err?.status,
+        error: err?.message,
+      });
+      throw new ApiError(502, 'Unable to verify uploaded image existence');
     }
   }
 
   return {
     uploadIssueImage,
     readIssueImage,
-    readLocalIssueImage,
     deleteIssueImage,
+    issueImageExists,
   };
 }
 
@@ -398,5 +537,5 @@ const defaultStorageService = createStorageService();
 
 export const uploadIssueImage = defaultStorageService.uploadIssueImage;
 export const readIssueImage = defaultStorageService.readIssueImage;
-export const readLocalIssueImage = defaultStorageService.readLocalIssueImage;
 export const deleteIssueImage = defaultStorageService.deleteIssueImage;
+export const issueImageExists = defaultStorageService.issueImageExists;

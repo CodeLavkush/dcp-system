@@ -7,6 +7,9 @@ services:
       - ./backend/.env
     environment:
       ADMIN_SECRET_CODE: ''
+      SUPABASE_URL: ''
+      SUPABASE_SERVICE_ROLE_KEY: ''
+      SUPABASE_STORAGE_BUCKET: ''
     ports:
       - '127.0.0.1:5432:5432'
     volumes:
@@ -29,6 +32,9 @@ services:
       - ./backend/.env
     environment:
       ADMIN_SECRET_CODE: ''
+      SUPABASE_URL: ''
+      SUPABASE_SERVICE_ROLE_KEY: ''
+      SUPABASE_STORAGE_BUCKET: ''
     command:
       - sh
       - -c
@@ -61,6 +67,9 @@ services:
       POSTGRES_PORT: 5432
       DATABASE_URL: ''
       ADMIN_SECRET_CODE: ''
+      SUPABASE_URL: ''
+      SUPABASE_SERVICE_ROLE_KEY: ''
+      SUPABASE_STORAGE_BUCKET: ''
     depends_on:
       postgres:
         condition: service_healthy
@@ -82,8 +91,6 @@ services:
       RUN_WORKERS_IN_PROCESS: 'false'
     ports:
       - '127.0.0.1:5000:5000'
-    volumes:
-      - backend_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,8 +127,6 @@ services:
       DATABASE_URL: ''
       REDIS_URL: redis://redis:6379
       ADMIN_SECRET_CODE: ''
-    volumes:
-      - backend_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -150,4 +155,3 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  backend_uploads:

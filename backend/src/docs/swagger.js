@@ -46,7 +46,7 @@ export function buildOpenApiSpec() {
       { name: 'Admin - Workers', description: 'Worker lifecycle management' },
       { name: 'Admin - Rooms', description: 'Room lifecycle and worker association management' },
       { name: 'Admin - Escalation Config', description: 'Authority email and escalation interval settings' },
-      { name: 'Uploads', description: 'Complaint image upload to object storage / local storage' },
+      { name: 'Uploads', description: 'Complaint image upload and retrieval via private Supabase Storage' },
     ],
     components,
     paths: {
