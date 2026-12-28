@@ -15,6 +15,12 @@ let server = null;
 async function bootstrap() {
   validateBackendApiStartupConfig(env);
 
+  if (!env.HAS_SUPABASE_CONFIG) {
+    logger.warn(
+      'Supabase Storage is not configured; complaint image uploads and downloads will fail until SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET are set'
+    );
+  }
+
   await connectDB();
   logger.info('PostgreSQL connected via Prisma');
 

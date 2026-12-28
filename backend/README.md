@@ -2,22 +2,17 @@
 
 ## Quick Start
 
-1. Configure environment variables:
+1. Configure environment variables (including `ADMIN_SECRET_CODE`, database/Redis credentials, and `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET` for Supabase Storage):
    ```bash
    cp .env.sample .env
    ```
 2. Start PostgreSQL 17 and Redis (or run `docker compose up -d postgres redis` from the repository root).
-3. Sync the unchanged Prisma schema and generate Prisma Client:
+3. Apply Prisma migrations and generate Prisma Client:
    ```bash
-   pnpm db:push
+   pnpm db:deploy
    pnpm db:generate
    ```
-4. Provision an Admin account (or run the dev seed):
-   ```bash
-   pnpm admin:provision -- --secret "YourStrongAdminSecret"
-   # OR for sample dev data:
-   pnpm seed
-   ```
+4. Optionally run initial dev seed (`pnpm seed`) or set `SEED_ON_EMPTY=true` for Docker `db-init`. Admin authentication is controlled via `ADMIN_SECRET_CODE` in `backend/.env`.
 5. Start the API server and/or standalone BullMQ worker:
    ```bash
    pnpm dev

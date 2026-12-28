@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
@@ -43,9 +41,109 @@ import {
 } from '../src/utils/redisUrl.js';
 import { createMockPrisma } from './helpers/mockPrisma.js';
 
+function createInMemorySupabaseClient(options = {}) {
+  const objects = options.objects || new Map();
+  const audit = options.audit || {
+    uploads: [],
+    downloads: [],
+    deletes: [],
+    existsChecks: [],
+    failNextUpload: false,
+    failNextDownload: false,
+    forceUnsafeContentType: false,
+    delayMs: 0,
+  };
+
+  return {
+    objects,
+    audit,
+    storage: {
+      from(bucketName) {
+        return {
+          async upload(objectKey, body, uploadOptions = {}) {
+            if (audit.delayMs > 0) {
+              await new Promise((r) => setTimeout(r, audit.delayMs));
+            }
+            if (audit.failNextUpload) {
+              audit.failNextUpload = false;
+              return {
+                data: null,
+                error: {
+                  statusCode: '502',
+                  message: 'Simulated Supabase upload failure',
+                },
+              };
+            }
+            audit.uploads.push({ bucketName, objectKey });
+            const contentType = audit.forceUnsafeContentType
+              ? 'text/html'
+              : uploadOptions.contentType;
+            audit.forceUnsafeContentType = false;
+            objects.set(objectKey, {
+              buffer: Buffer.from(body),
+              contentType,
+            });
+            return { data: { path: objectKey }, error: null };
+          },
+          async download(objectKey) {
+            audit.downloads.push({ bucketName, objectKey });
+            if (audit.failNextDownload) {
+              audit.failNextDownload = false;
+              return {
+                data: null,
+                error: {
+                  statusCode: '502',
+                  message: 'Simulated Supabase download failure',
+                },
+              };
+            }
+            const item = objects.get(objectKey);
+            if (!item) {
+              return {
+                data: null,
+                error: {
+                  statusCode: '404',
+                  error: 'not_found',
+                  message: 'Object not found',
+                },
+              };
+            }
+            return {
+              data: new Blob([item.buffer], {
+                type: item.contentType || 'application/octet-stream',
+              }),
+              error: null,
+            };
+          },
+          async remove(objectKeys) {
+            const keys = Array.isArray(objectKeys) ? objectKeys : [objectKeys];
+            const removed = [];
+            for (const objectKey of keys) {
+              audit.deletes.push({ bucketName, objectKey });
+              if (objects.delete(objectKey)) {
+                removed.push({ name: objectKey });
+              }
+            }
+            return { data: removed, error: null };
+          },
+          async exists(objectKey) {
+            audit.existsChecks.push({ bucketName, objectKey });
+            return { data: objects.has(objectKey), error: null };
+          },
+        };
+      },
+    },
+  };
+}
+
 function createTestServices(mockPrisma, spyQueues, overrides = {}) {
   const activeBlacklist = overrides.tokenBlacklist || tokenBlacklist;
   const activeMetadata = overrides.metadata || issueMetadata;
+  const activeStorage =
+    overrides.storage ||
+    storageService.createStorageService({
+      supabaseClient: createInMemorySupabaseClient(),
+    });
   const deps = {
     prisma: mockPrisma,
     metadataService: activeMetadata,
@@ -56,7 +154,7 @@ function createTestServices(mockPrisma, spyQueues, overrides = {}) {
   return {
     prisma: mockPrisma,
     metadata: activeMetadata,
-    ...(overrides.storage ? { storage: overrides.storage } : {}),
+    storage: activeStorage,
     tokenBlacklist: activeBlacklist,
     healthCheck: async () => ({
       statusCode: 200,
@@ -193,7 +291,6 @@ describe('DCP Backend API Integration Tests', () => {
   let app;
   let adminSecret;
   let testEnv;
-  const createdUploadFiles = [];
 
   beforeEach(async () => {
     issueMetadata.clearMemoryIssueMetadata();
@@ -224,20 +321,19 @@ describe('DCP Backend API Integration Tests', () => {
     };
 
     adminSecret = 'SuperSecretAdmin2026!';
-    testEnv = { ...moduleEnv, ADMIN_SECRET_CODE: adminSecret };
+    testEnv = {
+      ...moduleEnv,
+      ADMIN_SECRET_CODE: adminSecret,
+      SUPABASE_URL: 'https://test-default.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'test-default-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-test-bucket',
+      HAS_SUPABASE_CONFIG: true,
+    };
 
     app = createApp({
       env: testEnv,
       services: createTestServices(mockPrisma, spyQueues),
     });
-  });
-
-  afterEach(async () => {
-    while (createdUploadFiles.length > 0) {
-      const fileName = createdUploadFiles.pop();
-      const target = path.resolve(process.cwd(), 'uploads', 'issues', fileName);
-      await fs.unlink(target).catch(() => {});
-    }
   });
 
   it('serves health checks and OpenAPI Swagger documentation', async () => {
@@ -627,7 +723,6 @@ describe('DCP Backend API Integration Tests', () => {
       });
     assert.equal(goodUpload.status, 201);
     const fileName = path.basename(goodUpload.body.data.objectKey);
-    createdUploadFiles.push(fileName);
 
     const unauthImg = await request(app).get(`/api/v1/uploads/issues/${fileName}`);
     assert.equal(unauthImg.status, 401);
@@ -3164,7 +3259,6 @@ describe('DCP Backend API Integration Tests', () => {
       .attach('image', validPng, { filename: 'a1.png', contentType: 'image/png' });
     assert.equal(uploadA1.status, 201);
     const fileA1 = path.basename(uploadA1.body.data.objectKey);
-    createdUploadFiles.push(fileA1);
 
     const uploadA2 = await request(app)
       .post('/api/v1/uploads/issues')
@@ -3172,7 +3266,6 @@ describe('DCP Backend API Integration Tests', () => {
       .attach('image', validGif, { filename: 'a2.gif', contentType: 'image/gif' });
     assert.equal(uploadA2.status, 201);
     const fileA2 = path.basename(uploadA2.body.data.objectKey);
-    createdUploadFiles.push(fileA2);
 
     // 4. Unattached upload access control: only uploader (Bearer or Cookie) allowed
     assert.equal((await request(app).get(`/api/v1/uploads/issues/${fileA1}`)).status, 401);
@@ -3556,6 +3649,9 @@ describe('DCP Backend API Integration Tests', () => {
       NODE_ENV: 'test',
       TRUST_PROXY: '1',
       ADMIN_SECRET_CODE: adminSecret,
+      SUPABASE_URL: 'https://test-rl.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'test-rl-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-rl-bucket',
       RATE_LIMIT_AUTH_MAX: 2,
       RATE_LIMIT_ADMIN_AUTH_MAX: 2,
       RATE_LIMIT_UPLOAD_MAX: 2,
@@ -3619,7 +3715,6 @@ describe('DCP Backend API Integration Tests', () => {
         .set('X-Forwarded-For', `198.51.100.${30 + i}`)
         .attach('image', validPng, { filename: `u${i}.png`, contentType: 'image/png' });
       assert.equal(upOk.status, 201);
-      createdUploadFiles.push(path.basename(upOk.body.data.objectKey));
     }
     const upBlocked = await request(limitedApp)
       .post('/api/v1/uploads/issues')
@@ -3634,7 +3729,6 @@ describe('DCP Backend API Integration Tests', () => {
       .set('X-Forwarded-For', '198.51.100.30')
       .attach('image', validPng, { filename: 'ub.png', contentType: 'image/png' });
     assert.equal(upStudentBOk.status, 201);
-    createdUploadFiles.push(path.basename(upStudentBOk.body.data.objectKey));
 
     // Issue creation rate limit keyed by authenticated student ID (Student A hits 429, Student B succeeds)
     for (let i = 1; i <= 2; i += 1) {
@@ -4126,7 +4220,7 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(devLookupErr.status, 503);
   });
 
-  it('enforces Priority 3C private R2 streaming, orphan & replacement cleanup, unbound quotas, expiration, and Redis outage safety', async () => {
+  it('enforces Priority 3C private Supabase streaming, orphan & replacement cleanup, unbound quotas, expiration, legacy cleanup, and Redis outage safety', async () => {
     const validPng = Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     ]);
@@ -4134,69 +4228,19 @@ describe('DCP Backend API Integration Tests', () => {
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0e,
     ]);
 
-    // 1. Setup simulated R2 store + simulated Redis store (KV + ZSET + SCAN + Lua)
-    const r2Bucket = new Map();
-    const r2Audit = {
-      puts: [],
-      gets: [],
-      deletes: [],
-      failNextPut: false,
-      failNextGet: false,
-      forceUnsafeR2ContentType: false,
-    };
-
-    const mockR2Client = {
-      async send(command) {
-        const cmdName = command?.constructor?.name || '';
-        const input = command?.input || {};
-        if (cmdName === 'PutObjectCommand') {
-          if (r2Audit.failNextPut) {
-            r2Audit.failNextPut = false;
-            throw new Error('Simulated R2 PutObject failure');
-          }
-          r2Audit.puts.push(input.Key);
-          r2Bucket.set(input.Key, {
-            buffer: Buffer.from(input.Body),
-            contentType: r2Audit.forceUnsafeR2ContentType
-              ? 'text/html'
-              : input.ContentType,
-          });
-          r2Audit.forceUnsafeR2ContentType = false;
-          return { ETag: '"mock-etag"' };
-        }
-        if (cmdName === 'GetObjectCommand') {
-          r2Audit.gets.push(input.Key);
-          if (r2Audit.failNextGet) {
-            r2Audit.failNextGet = false;
-            throw new Error('Simulated R2 GetObject failure');
-          }
-          const item = r2Bucket.get(input.Key);
-          if (!item) {
-            const err = new Error('The specified key does not exist.');
-            err.name = 'NoSuchKey';
-            throw err;
-          }
-          return {
-            Body: Readable.from([item.buffer]),
-            ContentType: item.contentType,
-            ContentLength: item.buffer.length,
-          };
-        }
-        if (cmdName === 'DeleteObjectCommand') {
-          r2Audit.deletes.push(input.Key);
-          r2Bucket.delete(input.Key);
-          return {};
-        }
-        throw new Error(`Unexpected S3 command: ${cmdName}`);
-      },
-    };
+    // 1. Setup simulated Supabase store + simulated Redis store (KV + ZSET + SCAN + Lua)
+    const supBucket = new Map();
+    const mockSupabaseClient = createInMemorySupabaseClient({
+      objects: supBucket,
+    });
+    const supAudit = mockSupabaseClient.audit;
 
     const redisKv = new Map();
     const redisZsets = new Map();
     const redisSets = new Map();
     const redisLists = new Map();
-    let r2RedisConnected = true;
-    let simulateR2RedisError = false;
+    let supRedisConnected = true;
+    let simulateSupRedisError = false;
 
     const getZset = (key) => {
       if (!redisZsets.has(key)) {
@@ -4213,22 +4257,22 @@ describe('DCP Backend API Integration Tests', () => {
 
     const mockUploadRedisClient = {
       async get(key) {
-        if (simulateR2RedisError) throw new Error('Redis read timeout');
+        if (simulateSupRedisError) throw new Error('Redis read timeout');
         return redisKv.has(key) ? redisKv.get(key) : null;
       },
       async set(key, value, opts = {}) {
-        if (simulateR2RedisError) throw new Error('Redis write timeout');
+        if (simulateSupRedisError) throw new Error('Redis write timeout');
         if (opts.NX && redisKv.has(key)) return null;
         redisKv.set(key, value);
         return 'OK';
       },
       async del(key) {
-        if (simulateR2RedisError) throw new Error('Redis del timeout');
+        if (simulateSupRedisError) throw new Error('Redis del timeout');
         redisKv.delete(key);
         return 1;
       },
       async mGet(keys) {
-        if (simulateR2RedisError) throw new Error('Redis mGet timeout');
+        if (simulateSupRedisError) throw new Error('Redis mGet timeout');
         return keys.map((k) => (redisKv.has(k) ? redisKv.get(k) : null));
       },
       async rPush(key, val) {
@@ -4241,16 +4285,16 @@ describe('DCP Backend API Integration Tests', () => {
         return stop === -1 ? list.slice(start) : list.slice(start, stop + 1);
       },
       async zAdd(key, member) {
-        if (simulateR2RedisError) throw new Error('Redis zAdd error');
+        if (simulateSupRedisError) throw new Error('Redis zAdd error');
         getZset(key).set(member.value, Number(member.score));
         return 1;
       },
       async zRem(key, member) {
-        if (simulateR2RedisError) throw new Error('Redis zRem error');
+        if (simulateSupRedisError) throw new Error('Redis zRem error');
         return getZset(key).delete(member) ? 1 : 0;
       },
       async zCount(key, min, max) {
-        if (simulateR2RedisError) throw new Error('Redis zCount error');
+        if (simulateSupRedisError) throw new Error('Redis zCount error');
         const z = getZset(key);
         const exclusiveMin = String(min).startsWith('(');
         const minNum = exclusiveMin ? Number(String(min).slice(1)) : Number(min);
@@ -4263,7 +4307,7 @@ describe('DCP Backend API Integration Tests', () => {
         return count;
       },
       async zRangeByScore(key, min, max, opts = {}) {
-        if (simulateR2RedisError) throw new Error('Redis zRangeByScore error');
+        if (simulateSupRedisError) throw new Error('Redis zRangeByScore error');
         const z = getZset(key);
         const minNum = min === '-inf' ? -Infinity : Number(min);
         const maxNum = max === '+inf' ? Infinity : Number(max);
@@ -4275,7 +4319,7 @@ describe('DCP Backend API Integration Tests', () => {
         return matched.slice(0, limit);
       },
       async scan(_cursor, opts = {}) {
-        if (simulateR2RedisError) throw new Error('Redis scan error');
+        if (simulateSupRedisError) throw new Error('Redis scan error');
         const pattern = opts?.MATCH || '*';
         const regex = new RegExp(
           `^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`
@@ -4284,22 +4328,22 @@ describe('DCP Backend API Integration Tests', () => {
         return { cursor: '0', keys };
       },
       async sAdd(key, member) {
-        if (simulateR2RedisError) throw new Error('Redis sAdd error');
+        if (simulateSupRedisError) throw new Error('Redis sAdd error');
         const s = getSet(key);
         const had = s.has(String(member));
         s.add(String(member));
         return had ? 0 : 1;
       },
       async sRem(key, member) {
-        if (simulateR2RedisError) throw new Error('Redis sRem error');
+        if (simulateSupRedisError) throw new Error('Redis sRem error');
         return getSet(key).delete(String(member)) ? 1 : 0;
       },
       async sMembers(key) {
-        if (simulateR2RedisError) throw new Error('Redis sMembers error');
+        if (simulateSupRedisError) throw new Error('Redis sMembers error');
         return Array.from(getSet(key));
       },
       async eval(script, { keys, arguments: args }) {
-        if (simulateR2RedisError) throw new Error('Redis eval error');
+        if (simulateSupRedisError) throw new Error('Redis eval error');
         if (script.includes('QUOTA_EXCEEDED')) {
           const z = getZset(keys[0]);
           const minNum = Number(args[0]);
@@ -4418,6 +4462,7 @@ describe('DCP Backend API Integration Tests', () => {
           }
           if (data.issueId) return 'BOUND';
           data.deleting = true;
+          data.deletingAtMs = Number(args[2]);
           const encoded = JSON.stringify(data);
           redisKv.set(keys[0], encoded);
           return `OK:${encoded}`;
@@ -4426,24 +4471,59 @@ describe('DCP Backend API Integration Tests', () => {
           const raw = redisKv.get(keys[0]);
           if (!raw) return 'NOT_FOUND';
           const data = JSON.parse(raw);
-          if (data.deleting) return 'BUSY';
+          const nowMs = Number(args[0]);
+          const staleLeaseMs = Number(args[1]) || 300_000;
+          if (data.deleting) {
+            const deletingAtMs = Number(data.deletingAtMs);
+            if (!(deletingAtMs && nowMs - deletingAtMs >= staleLeaseMs)) {
+              return 'BUSY';
+            }
+          }
           if (data.issueId) return 'BOUND';
           if (
             typeof data.expiresAtMs !== 'number' ||
-            data.expiresAtMs > Number(args[0])
+            data.expiresAtMs > nowMs
           ) {
             return 'NOT_EXPIRED';
           }
           data.deleting = true;
+          data.deletingAtMs = nowMs;
           const encoded = JSON.stringify(data);
           redisKv.set(keys[0], encoded);
           return `OK:${encoded}`;
+        }
+        if (script.includes("redis.call('GET', KEYS[1]) == ARGV[1]")) {
+          if (redisKv.get(keys[0]) === args[0]) {
+            redisKv.delete(keys[0]);
+            return 1;
+          }
+          return 0;
+        }
+        if (script.includes("currentKey ~= ARGV[1]")) {
+          const raw = redisKv.get(keys[0]);
+          if (!raw) return 'NOT_FOUND';
+          const base = JSON.parse(raw);
+          const curKey = base?.image?.objectKey || null;
+          if (curKey !== (args[0] || null)) return 'CONFLICT';
+          const prevImg = JSON.parse(args[1]);
+          base.image = prevImg;
+          base.updatedAt = args[2];
+          const prevKey = prevImg?.objectKey || null;
+          const enc = JSON.stringify(base);
+          redisKv.set(keys[0], enc);
+          if (args[3] && args[4]) {
+            if (curKey && curKey !== prevKey) {
+              getSet(`${args[4]}${curKey}`).delete(args[3]);
+            }
+            if (prevKey) getSet(`${args[4]}${prevKey}`).add(args[3]);
+          }
+          return `OK:${enc}`;
         }
         throw new Error('Unhandled Lua script in test');
       },
     };
 
-    const r2Env = loadEnv({
+    const supEnv = loadEnv({
       NODE_ENV: 'production',
       JWT_SECRET: 'strong-production-secret-32-chars-ok',
       ADMIN_SECRET_CODE: adminSecret,
@@ -4451,62 +4531,60 @@ describe('DCP Backend API Integration Tests', () => {
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://dcp.example.edu',
       CORS_ORIGIN: 'https://dcp.example.edu',
-      STORAGE_DRIVER: 'r2',
-      R2_ENDPOINT: 'https://r2-private.internal.example',
-      R2_ACCESS_KEY_ID: 'test-access-key',
-      R2_SECRET_ACCESS_KEY: 'test-secret-key',
-      R2_BUCKET_NAME: 'dcp-private-bucket',
+      SUPABASE_URL: 'https://test-3c.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'test-3c-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-private-bucket',
       UNBOUND_UPLOAD_TTL_SECONDS: 2,
       MAX_UNBOUND_UPLOADS_PER_USER: 2,
     });
 
-    const r2Storage = storageService.createStorageService({
-      env: r2Env,
-      r2Client: mockR2Client,
+    const supStorage = storageService.createStorageService({
+      env: supEnv,
+      supabaseClient: mockSupabaseClient,
     });
-    const r2Metadata = issueMetadata.createMetadataService({
-      env: r2Env,
+    const supMetadata = issueMetadata.createMetadataService({
+      env: supEnv,
       getRedis: () => mockUploadRedisClient,
-      checkRedisReady: () => r2RedisConnected,
+      checkRedisReady: () => supRedisConnected,
     });
-    const r2Blacklist = tokenBlacklist.createTokenBlacklistService({
-      env: r2Env,
+    const supBlacklist = tokenBlacklist.createTokenBlacklistService({
+      env: supEnv,
       getRedis: () => mockUploadRedisClient,
-      checkRedisReady: () => r2RedisConnected,
+      checkRedisReady: () => supRedisConnected,
     });
 
-    const r2App = createApp({
-      env: r2Env,
+    const supApp = createApp({
+      env: supEnv,
       services: createTestServices(mockPrisma, spyQueues, {
-        storage: r2Storage,
-        metadata: r2Metadata,
-        tokenBlacklist: r2Blacklist,
+        storage: supStorage,
+        metadata: supMetadata,
+        tokenBlacklist: supBlacklist,
       }),
     });
 
     // Provision users, room, worker
-    const adminLogin = await request(r2App)
+    const adminLogin = await request(supApp)
       .post('/api/v1/auth/admin/login')
       .send({ secretCode: adminSecret });
     const adminToken = adminLogin.body.data.accessToken;
 
-    const wRes = await request(r2App)
+    const wRes = await request(supApp)
       .post('/api/v1/admin/workers')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        firstName: 'R2',
+        firstName: 'Sup',
         lastName: 'Tech',
-        email: 'r2tech@college.edu',
+        email: 'suptech@college.edu',
         password: 'WorkerPass123!',
         role: 'TECHNICIAN',
       });
     const workerId = wRes.body.data.worker.id;
-    const wLogin = await request(r2App)
+    const wLogin = await request(supApp)
       .post('/api/v1/auth/worker/login')
-      .send({ email: 'r2tech@college.edu', password: 'WorkerPass123!' });
+      .send({ email: 'suptech@college.edu', password: 'WorkerPass123!' });
     const workerToken = wLogin.body.data.accessToken;
 
-    const roomRes = await request(r2App)
+    const roomRes = await request(supApp)
       .post('/api/v1/admin/rooms')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
@@ -4517,198 +4595,198 @@ describe('DCP Backend API Integration Tests', () => {
       });
     const roomId = roomRes.body.data.room.id;
 
-    const regA = await request(r2App)
+    const regA = await request(supApp)
       .post('/api/v1/auth/student/register')
       .send({
-        firstName: 'R2Student',
+        firstName: 'SupStudent',
         lastName: 'One',
-        email: 'r2.s1@college.edu',
+        email: 'sup.s1@college.edu',
         password: 'Password123!',
       });
     const studentAToken = regA.body.data.accessToken;
 
-    const regB = await request(r2App)
+    const regB = await request(supApp)
       .post('/api/v1/auth/student/register')
       .send({
-        firstName: 'R2Student',
+        firstName: 'SupStudent',
         lastName: 'Two',
-        email: 'r2.s2@college.edu',
+        email: 'sup.s2@college.edu',
         password: 'Password123!',
       });
     const studentBToken = regB.body.data.accessToken;
 
-    // 2. R2 upload returns canonical backend-proxied URL (never r2.dev or R2_ENDPOINT)
-    r2Audit.forceUnsafeR2ContentType = true; // Verify GET ignores unsafe R2 content-type & enforces safe MIME
-    const r2Up1 = await request(r2App)
+    // 2. Supabase upload returns canonical backend-proxied URL (never supabase.co or bucket name)
+    supAudit.forceUnsafeContentType = true; // Verify GET ignores unsafe content-type & enforces safe MIME
+    const supUp1 = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
-      .attach('image', validPng, { filename: 'r2-1.png', contentType: 'image/png' });
-    assert.equal(r2Up1.status, 201);
-    assert.equal(r2Up1.body.data.storageProvider, 'r2');
-    const r2Key1 = r2Up1.body.data.objectKey;
-    const r2File1 = path.basename(r2Key1);
+      .attach('image', validPng, { filename: 'sup-1.png', contentType: 'image/png' });
+    assert.equal(supUp1.status, 201);
+    assert.equal(supUp1.body.data.storageProvider, 'supabase');
+    const supKey1 = supUp1.body.data.objectKey;
+    const supFile1 = path.basename(supKey1);
     assert.equal(
-      r2Up1.body.data.url,
-      `https://dcp.example.edu/api/v1/uploads/issues/${r2File1}`
+      supUp1.body.data.url,
+      `https://dcp.example.edu/api/v1/uploads/issues/${supFile1}`
     );
-    assert.equal(/r2\.dev|r2-private|dcp-private-bucket/i.test(r2Up1.body.data.url), false);
-    assert.ok(r2Bucket.has(r2Key1));
+    assert.equal(/supabase\.co|dcp-private-bucket/i.test(supUp1.body.data.url), false);
+    assert.ok(supBucket.has(supKey1));
 
-    // Reject direct public R2 URL in issue creation
-    const directR2UrlReject = await request(r2App)
+    // Reject direct public R2 or Supabase URL in issue creation
+    const directExternalUrlReject = await request(supApp)
       .post('/api/v1/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .send({
         roomId,
         workerId,
-        title: 'Direct R2 URL rejected',
-        imageKey: r2Key1,
-        imageUrl: `https://pub-legacy.r2.dev/${r2Key1}`,
+        title: 'Direct External URL rejected',
+        imageKey: supKey1,
+        imageUrl: `https://test-3c.supabase.co/storage/v1/object/public/dcp-private-bucket/${supKey1}`,
       });
-    assert.equal(directR2UrlReject.status, 400);
+    assert.equal(directExternalUrlReject.status, 400);
 
-    // 3. Unattached R2 image access checks assertCanAccessUploadedImage BEFORE calling GetObjectCommand
-    const getsBeforeDenied = r2Audit.gets.length;
+    // 3. Unattached image access checks assertCanAccessUploadedImage BEFORE calling Supabase download
+    const downloadsBeforeDenied = supAudit.downloads.length;
     assert.equal(
-      (await request(r2App).get(`/api/v1/uploads/issues/${r2File1}`)).status,
+      (await request(supApp).get(`/api/v1/uploads/issues/${supFile1}`)).status,
       401
     );
     assert.equal(
       (
-        await request(r2App)
-          .get(`/api/v1/uploads/issues/${r2File1}`)
+        await request(supApp)
+          .get(`/api/v1/uploads/issues/${supFile1}`)
           .set('Authorization', `Bearer ${studentBToken}`)
       ).status,
       403
     );
     assert.equal(
       (
-        await request(r2App)
+        await request(supApp)
           .get('/api/v1/uploads/issues/00000000-0000-4000-8000-000000000088.png')
           .set('Authorization', `Bearer ${adminToken}`)
       ).status,
       404
     );
-    assert.equal(r2Audit.gets.length, getsBeforeDenied);
+    assert.equal(supAudit.downloads.length, downloadsBeforeDenied);
 
-    // Authorized uploader can stream R2 image with safe MIME & private cache headers
-    const r2ReadOwner = await request(r2App)
-      .get(`/api/v1/uploads/issues/${r2File1}`)
+    // Authorized uploader can stream Supabase image with safe MIME & private cache headers
+    const supReadOwner = await request(supApp)
+      .get(`/api/v1/uploads/issues/${supFile1}`)
       .set('Authorization', `Bearer ${studentAToken}`);
-    assert.equal(r2ReadOwner.status, 200);
-    assert.equal(r2ReadOwner.headers['content-type'], 'image/png');
-    assert.equal(r2ReadOwner.headers['cache-control'], 'private, no-store');
-    assert.equal(r2ReadOwner.headers['x-content-type-options'], 'nosniff');
-    assert.deepEqual(r2ReadOwner.body, validPng);
-    assert.equal(r2Audit.gets.length, getsBeforeDenied + 1);
+    assert.equal(supReadOwner.status, 200);
+    assert.equal(supReadOwner.headers['content-type'], 'image/png');
+    assert.equal(supReadOwner.headers['cache-control'], 'private, no-store');
+    assert.equal(supReadOwner.headers['x-content-type-options'], 'nosniff');
+    assert.deepEqual(supReadOwner.body, validPng);
+    assert.equal(supAudit.downloads.length, downloadsBeforeDenied + 1);
 
     // 4. Orphaned upload deletion & per-user unbound quota
-    const r2Up2 = await request(r2App)
+    const supUp2 = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
-      .attach('image', validPng, { filename: 'r2-2.png', contentType: 'image/png' });
-    assert.equal(r2Up2.status, 201);
-    const r2Key2 = r2Up2.body.data.objectKey;
-    const r2File2 = path.basename(r2Key2);
+      .attach('image', validPng, { filename: 'sup-2.png', contentType: 'image/png' });
+    assert.equal(supUp2.status, 201);
+    const supKey2 = supUp2.body.data.objectKey;
+    const supFile2 = path.basename(supKey2);
 
     // Student A at quota (2/2) -> 3rd unbound upload returns 429; Student B unaffected (201)
-    const quotaHit = await request(r2App)
+    const quotaHit = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
-      .attach('image', validPng, { filename: 'r2-3.png', contentType: 'image/png' });
+      .attach('image', validPng, { filename: 'sup-3.png', contentType: 'image/png' });
     assert.equal(quotaHit.status, 429);
 
-    const studentBUpload = await request(r2App)
+    const studentBUpload = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentBToken}`)
-      .attach('image', validPng, { filename: 'r2-b.png', contentType: 'image/png' });
+      .attach('image', validPng, { filename: 'sup-b.png', contentType: 'image/png' });
     assert.equal(studentBUpload.status, 201);
 
     // Student B cannot delete Student A's unbound upload (403)
-    const deleteByOther = await request(r2App)
-      .delete(`/api/v1/uploads/issues/${r2File2}`)
+    const deleteByOther = await request(supApp)
+      .delete(`/api/v1/uploads/issues/${supFile2}`)
       .set('Authorization', `Bearer ${studentBToken}`);
     assert.equal(deleteByOther.status, 403);
-    assert.ok(r2Bucket.has(r2Key2));
+    assert.ok(supBucket.has(supKey2));
 
-    // Original uploader (Student A) deletes unbound upload r2File2 -> 200, frees quota, deletes R2 object + metadata
-    const deleteByOwner = await request(r2App)
-      .delete(`/api/v1/uploads/issues/${r2File2}`)
+    // Original uploader (Student A) deletes unbound upload supFile2 -> 200, frees quota, deletes Supabase object + metadata
+    const deleteByOwner = await request(supApp)
+      .delete(`/api/v1/uploads/issues/${supFile2}`)
       .set('Authorization', `Bearer ${studentAToken}`);
     assert.equal(deleteByOwner.status, 200);
     assert.equal(deleteByOwner.body.data.deleted, true);
-    assert.equal(r2Bucket.has(r2Key2), false);
-    assert.equal(await r2Metadata.getUploadMetadata(r2Key2), null);
+    assert.equal(supBucket.has(supKey2), false);
+    assert.equal(await supMetadata.getUploadMetadata(supKey2), null);
     assert.equal(
       (
-        await request(r2App)
-          .get(`/api/v1/uploads/issues/${r2File2}`)
+        await request(supApp)
+          .get(`/api/v1/uploads/issues/${supFile2}`)
           .set('Authorization', `Bearer ${studentAToken}`)
       ).status,
       404
     );
 
-    // Quota freed -> Student A can upload r2-3 cleanly
-    const r2Up3 = await request(r2App)
+    // Quota freed -> Student A can upload sup-3 cleanly
+    const supUp3 = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
-      .attach('image', validPng, { filename: 'r2-3.png', contentType: 'image/png' });
-    assert.equal(r2Up3.status, 201);
-    const r2Key3 = r2Up3.body.data.objectKey;
-    const r2File3 = path.basename(r2Key3);
+      .attach('image', validPng, { filename: 'sup-3.png', contentType: 'image/png' });
+    assert.equal(supUp3.status, 201);
+    const supKey3 = supUp3.body.data.objectKey;
+    const supFile3 = path.basename(supKey3);
 
-    // 5. Bind r2Key1 to Complaint 1 -> Worker & Admin gain R2 stream access; bound image CANNOT be deleted
-    const issue1Res = await request(r2App)
+    // 5. Bind supKey1 to Complaint 1 -> Worker & Admin gain stream access; bound image CANNOT be deleted
+    const issue1Res = await request(supApp)
       .post('/api/v1/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .send({
         roomId,
         workerId,
-        title: 'R2 Lab Leak',
-        imageKey: r2Key1,
-        imageUrl: r2Up1.body.data.url,
+        title: 'Supabase Lab Leak',
+        imageKey: supKey1,
+        imageUrl: supUp1.body.data.url,
       });
     assert.equal(issue1Res.status, 201);
     const issue1Id = issue1Res.body.data.issueId;
     assert.equal(
       issue1Res.body.data.image.url,
-      `https://dcp.example.edu/api/v1/uploads/issues/${r2File1}`
+      `https://dcp.example.edu/api/v1/uploads/issues/${supFile1}`
     );
 
-    // Assigned worker and admin can stream bound R2 image; Student B stays 403
+    // Assigned worker and admin can stream bound image; Student B stays 403
     assert.equal(
       (
-        await request(r2App)
-          .get(`/api/v1/uploads/issues/${r2File1}`)
+        await request(supApp)
+          .get(`/api/v1/uploads/issues/${supFile1}`)
           .set('Authorization', `Bearer ${workerToken}`)
       ).status,
       200
     );
     assert.equal(
       (
-        await request(r2App)
-          .get(`/api/v1/uploads/issues/${r2File1}`)
+        await request(supApp)
+          .get(`/api/v1/uploads/issues/${supFile1}`)
           .set('Authorization', `Bearer ${adminToken}`)
       ).status,
       200
     );
-    const getsBeforeForbiddenBound = r2Audit.gets.length;
+    const downloadsBeforeForbiddenBound = supAudit.downloads.length;
     assert.equal(
       (
-        await request(r2App)
-          .get(`/api/v1/uploads/issues/${r2File1}`)
+        await request(supApp)
+          .get(`/api/v1/uploads/issues/${supFile1}`)
           .set('Authorization', `Bearer ${studentBToken}`)
       ).status,
       403
     );
-    assert.equal(r2Audit.gets.length, getsBeforeForbiddenBound);
+    assert.equal(supAudit.downloads.length, downloadsBeforeForbiddenBound);
 
-    // Deleting a bound upload returns 409 and preserves R2 object
-    const deleteBoundRes = await request(r2App)
-      .delete(`/api/v1/uploads/issues/${r2File1}`)
+    // Deleting a bound upload returns 409 and preserves Supabase object
+    const deleteBoundRes = await request(supApp)
+      .delete(`/api/v1/uploads/issues/${supFile1}`)
       .set('Authorization', `Bearer ${studentAToken}`);
     assert.equal(deleteBoundRes.status, 409);
-    assert.ok(r2Bucket.has(r2Key1));
+    assert.ok(supBucket.has(supKey1));
 
     // Legacy public R2 URL in stored complaint metadata is normalized in API projections
     const legacyProjected = formatIssue(
@@ -4722,29 +4800,29 @@ describe('DCP Backend API Integration Tests', () => {
       },
       {
         image: {
-          objectKey: r2Key1,
-          url: `https://pub-old.r2.dev/${r2Key1}`,
+          objectKey: supKey1,
+          url: `https://pub-old.r2.dev/${supKey1}`,
           storageProvider: 'r2',
         },
       },
-      { viewerRole: 'STUDENT', env: r2Env }
+      { viewerRole: 'STUDENT', env: supEnv }
     );
     assert.equal(
       legacyProjected.image.url,
-      `https://dcp.example.edu/api/v1/uploads/issues/${r2File1}`
+      `https://dcp.example.edu/api/v1/uploads/issues/${supFile1}`
     );
 
-    // R2 read error returns safe 502 without leaking bucket/endpoint secrets
-    r2Audit.failNextGet = true;
-    const r2ErrRes = await request(r2App)
-      .get(`/api/v1/uploads/issues/${r2File1}`)
+    // Supabase read error returns safe 502 without leaking Supabase URL or bucket secrets
+    supAudit.failNextDownload = true;
+    const supErrRes = await request(supApp)
+      .get(`/api/v1/uploads/issues/${supFile1}`)
       .set('Authorization', `Bearer ${adminToken}`);
-    assert.equal(r2ErrRes.status, 502);
-    assert.equal(/r2-private|dcp-private-bucket/i.test(r2ErrRes.body.message), false);
+    assert.equal(supErrRes.status, 502);
+    assert.equal(/test-3c\.supabase\.co|dcp-private-bucket/i.test(supErrRes.body.message), false);
 
     // 6. Replacement image cleanup: failed replacement keeps old image intact; valid replacement removes old image ONLY if not shared
-    r2Audit.failNextPut = true;
-    const failedReplace = await request(r2App)
+    supAudit.failNextUpload = true;
+    const failedReplace = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .field('issueId', issue1Id)
@@ -4753,14 +4831,14 @@ describe('DCP Backend API Integration Tests', () => {
         contentType: 'image/png',
       });
     assert.equal(failedReplace.status, 502);
-    assert.ok(r2Bucket.has(r2Key1));
+    assert.ok(supBucket.has(supKey1));
     assert.equal(
-      (await r2Metadata.getIssueMetadata(issue1Id)).image.objectKey,
-      r2Key1
+      (await supMetadata.getIssueMetadata(issue1Id)).image.objectKey,
+      supKey1
     );
 
-    // Replace r2Key1 with new image on Issue 1 -> removes unshared superseded r2Key1
-    const okReplace = await request(r2App)
+    // Replace supKey1 with new image on Issue 1 -> removes unshared superseded supKey1
+    const okReplace = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .field('issueId', issue1Id)
@@ -4769,18 +4847,18 @@ describe('DCP Backend API Integration Tests', () => {
         contentType: 'image/png',
       });
     assert.equal(okReplace.status, 201);
-    const r2ReplacedKey1 = okReplace.body.data.objectKey;
-    assert.notEqual(r2ReplacedKey1, r2Key1);
-    assert.equal(r2Bucket.has(r2Key1), false);
-    assert.equal(await r2Metadata.getUploadMetadata(r2Key1), null);
-    assert.ok(r2Bucket.has(r2ReplacedKey1));
+    const supReplacedKey1 = okReplace.body.data.objectKey;
+    assert.notEqual(supReplacedKey1, supKey1);
+    assert.equal(supBucket.has(supKey1), false);
+    assert.equal(await supMetadata.getUploadMetadata(supKey1), null);
+    assert.ok(supBucket.has(supReplacedKey1));
     assert.equal(
-      (await r2Metadata.getIssueMetadata(issue1Id)).image.objectKey,
-      r2ReplacedKey1
+      (await supMetadata.getIssueMetadata(issue1Id)).image.objectKey,
+      supReplacedKey1
     );
 
     // If an image is referenced by another complaint, replacing it on Issue 1 MUST NOT delete the shared object
-    const issue2Create = await request(r2App)
+    const issue2Create = await request(supApp)
       .post('/api/v1/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .send({
@@ -4789,15 +4867,15 @@ describe('DCP Backend API Integration Tests', () => {
         title: 'Second Complaint Referencing Same Image',
       });
     const issue2Id = issue2Create.body.data.issueId;
-    await r2Metadata.updateIssueMetadata(issue2Id, {
+    await supMetadata.updateIssueMetadata(issue2Id, {
       image: {
-        objectKey: r2ReplacedKey1,
+        objectKey: supReplacedKey1,
         url: okReplace.body.data.url,
-        storageProvider: 'r2',
+        storageProvider: 'supabase',
       },
     });
 
-    const replaceShared = await request(r2App)
+    const replaceShared = await request(supApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .field('issueId', issue1Id)
@@ -4807,126 +4885,100 @@ describe('DCP Backend API Integration Tests', () => {
       });
     assert.equal(replaceShared.status, 201);
     assert.ok(
-      r2Bucket.has(r2ReplacedKey1),
+      supBucket.has(supReplacedKey1),
       'Shared image still referenced by Issue 2 must NOT be deleted'
     );
 
     // 7. Expiration cleanup & Redis outage safety:
-    // r2Key3 is still unbound (expires after 2s); studentB's upload is also unbound; issue1/issue2 images are bound
+    // supKey3 is still unbound (expires after 2s); studentB's upload is also unbound; issue1/issue2 images are bound
     const futureMs = Date.now() + 10_000;
 
     // During Redis outage in production, cleanup aborts safely and deletes ZERO objects
-    r2RedisConnected = false;
-    const outageCleanup = await r2Metadata.cleanupExpiredUploads({
-      storageService: r2Storage,
-      env: r2Env,
+    supRedisConnected = false;
+    const outageCleanup = await supMetadata.cleanupExpiredUploads({
+      storageService: supStorage,
+      env: supEnv,
       nowMs: futureMs,
     });
     assert.equal(outageCleanup.abortedReason, 'REDIS_UNAVAILABLE');
     assert.equal(outageCleanup.deleted, 0);
-    assert.ok(r2Bucket.has(r2Key3));
+    assert.ok(supBucket.has(supKey3));
 
-    r2RedisConnected = true;
-    simulateR2RedisError = true;
-    const errorCleanup = await r2Metadata.cleanupExpiredUploads({
-      storageService: r2Storage,
-      env: r2Env,
+    supRedisConnected = true;
+    simulateSupRedisError = true;
+    const errorCleanup = await supMetadata.cleanupExpiredUploads({
+      storageService: supStorage,
+      env: supEnv,
       nowMs: futureMs,
     });
     assert.equal(errorCleanup.abortedReason, 'REDIS_ERROR');
     assert.equal(errorCleanup.deleted, 0);
-    assert.ok(r2Bucket.has(r2Key3));
-    simulateR2RedisError = false;
+    assert.ok(supBucket.has(supKey3));
+    simulateSupRedisError = false;
 
-    // Normal cleanup deletes expired unbound uploads (r2Key3 + studentBUpload) and NEVER deletes bound images
-    const sweepRes = await r2Metadata.cleanupExpiredUploads({
-      storageService: r2Storage,
-      env: r2Env,
+    // Normal cleanup deletes expired unbound uploads (supKey3 + studentBUpload) and NEVER deletes bound images
+    const sweepRes = await supMetadata.cleanupExpiredUploads({
+      storageService: supStorage,
+      env: supEnv,
       nowMs: futureMs,
     });
     assert.equal(sweepRes.deleted, 2);
-    assert.equal(r2Bucket.has(r2Key3), false);
-    assert.equal(r2Bucket.has(studentBUpload.body.data.objectKey), false);
-    assert.ok(r2Bucket.has(replaceShared.body.data.objectKey));
-    assert.ok(r2Bucket.has(r2ReplacedKey1));
+    assert.equal(supBucket.has(supKey3), false);
+    assert.equal(supBucket.has(studentBUpload.body.data.objectKey), false);
+    assert.ok(supBucket.has(replaceShared.body.data.objectKey));
+    assert.ok(supBucket.has(supReplacedKey1));
 
-    // Also verify Student A cannot submit a new complaint referencing expired key r2Key3
-    const expiredAttachRes = await request(r2App)
+    // Also verify Student A cannot submit a new complaint referencing expired key supKey3
+    const expiredAttachRes = await request(supApp)
       .post('/api/v1/issues')
       .set('Authorization', `Bearer ${studentAToken}`)
       .send({
         roomId,
         workerId,
         title: 'Should reject deleted expired draft image',
-        imageKey: r2Key3,
+        imageKey: supKey3,
       });
     assert.equal(expiredAttachRes.status, 400);
-    assert.equal(r2File3.endsWith('.png'), true);
+    assert.equal(supFile3.endsWith('.png'), true);
 
-    // 8. Verify local filesystem expired upload cleanup removes expired drafts while preserving bound files
-    const tempLocalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dcp-3c-local-'));
-    try {
-      const localEnv = loadEnv({
-        NODE_ENV: 'development',
-        STORAGE_DRIVER: 'local',
-        UNBOUND_UPLOAD_TTL_SECONDS: 2,
-      });
-      const localStorage = storageService.createStorageService({
-        env: localEnv,
-        localUploadDir: tempLocalDir,
-      });
-      const localMeta = issueMetadata.createMetadataService({ env: localEnv });
+    // 8. Verify historical expired legacy ('r2' / 'local') upload metadata is cleaned cleanly without invoking Supabase remove
+    const deletesBeforeLegacySweep = supAudit.deletes.length;
+    const legacyExpiredR2Key = 'issues/00000000-0000-4000-8000-000000000901.png';
+    const legacyExpiredLocalKey = 'issues/00000000-0000-4000-8000-000000000902.png';
+    await supMetadata.recordUploadMetadata(
+      legacyExpiredR2Key,
+      {
+        objectKey: legacyExpiredR2Key,
+        url: `https://pub-legacy.r2.dev/${legacyExpiredR2Key}`,
+        storageProvider: 'r2',
+        uploadedById: regA.body.data.user.id,
+        uploadedByRole: 'STUDENT',
+        issueId: null,
+      },
+      { env: supEnv }
+    );
+    await supMetadata.recordUploadMetadata(
+      legacyExpiredLocalKey,
+      {
+        objectKey: legacyExpiredLocalKey,
+        url: `/api/v1/uploads/issues/${path.basename(legacyExpiredLocalKey)}`,
+        storageProvider: 'local',
+        uploadedById: regA.body.data.user.id,
+        uploadedByRole: 'STUDENT',
+        issueId: null,
+      },
+      { env: supEnv }
+    );
 
-      const expiredLocal = await localStorage.uploadIssueImage(
-        { buffer: validPng, mimetype: 'image/png', size: validPng.length },
-        { env: localEnv }
-      );
-      const boundLocal = await localStorage.uploadIssueImage(
-        { buffer: validPng, mimetype: 'image/png', size: validPng.length },
-        { env: localEnv }
-      );
-
-      await localMeta.recordUploadMetadata(
-        expiredLocal.objectKey,
-        {
-          ...expiredLocal,
-          uploadedById: regA.body.data.user.id,
-          uploadedByRole: 'STUDENT',
-          issueId: null,
-        },
-        { env: localEnv }
-      );
-      await localMeta.recordUploadMetadata(
-        boundLocal.objectKey,
-        {
-          ...boundLocal,
-          uploadedById: regA.body.data.user.id,
-          uploadedByRole: 'STUDENT',
-          issueId: issue1Id,
-        },
-        { env: localEnv }
-      );
-
-      const localSweep = await localMeta.cleanupExpiredUploads({
-        storageService: localStorage,
-        env: localEnv,
-        nowMs: Date.now() + 10_000,
-      });
-      assert.equal(localSweep.deleted, 1);
-
-      await assert.rejects(
-        () =>
-          fs.access(
-            path.join(tempLocalDir, path.basename(expiredLocal.objectKey))
-          ),
-        /ENOENT/
-      );
-      await fs.access(
-        path.join(tempLocalDir, path.basename(boundLocal.objectKey))
-      );
-    } finally {
-      await fs.rm(tempLocalDir, { recursive: true, force: true });
-    }
+    const legacySweepRes = await supMetadata.cleanupExpiredUploads({
+      storageService: supStorage,
+      env: supEnv,
+      nowMs: Date.now() + 10_000,
+    });
+    assert.equal(legacySweepRes.deleted, 2);
+    assert.equal(supAudit.deletes.length, deletesBeforeLegacySweep);
+    assert.equal(await supMetadata.getUploadMetadata(legacyExpiredR2Key), null);
+    assert.equal(await supMetadata.getUploadMetadata(legacyExpiredLocalKey), null);
   });
 
   it('enforces Priority 3D bcrypt 72-byte/whitespace password validation, PostgreSQL INT4 bounds, and Nginx security headers', async () => {
@@ -5285,13 +5337,13 @@ describe('DCP Backend API Integration Tests', () => {
     assert.match(nginxRaw, /map\s+\$http_x_forwarded_proto\s+\$proxy_x_forwarded_proto/);
     assert.match(nginxRaw, /proxy_set_header\s+X-Forwarded-Proto\s+\$proxy_x_forwarded_proto;/);
 
-    // 2. Combined Priority 1 + 2 + 3A-3E production lifecycle with simulated Redis & private R2
+    // 2. Combined Priority 1 + 2 + 3A-3E production lifecycle with simulated Redis & private Supabase Storage
     const prodKv = new Map();
     const prodZsets = new Map();
     const prodSets = new Map();
     const prodLists = new Map();
     let prodRedisReady = true;
-    const prodR2 = new Map();
+    const prodSupabase = new Map();
 
     const getProdZset = (key) => {
       if (!prodZsets.has(key)) prodZsets.set(key, new Map());
@@ -5485,45 +5537,43 @@ describe('DCP Backend API Integration Tests', () => {
           if (data.uploadedById !== args[0] || data.uploadedByRole !== args[1]) return 'FORBIDDEN';
           if (data.issueId) return 'BOUND';
           data.deleting = true;
+          data.deletingAtMs = Number(args[2]);
           const enc = JSON.stringify(data);
           prodKv.set(keys[0], enc);
+          return `OK:${enc}`;
+        }
+        if (script.includes("redis.call('GET', KEYS[1]) == ARGV[1]")) {
+          if (prodKv.get(keys[0]) === args[0]) {
+            prodKv.delete(keys[0]);
+            return 1;
+          }
+          return 0;
+        }
+        if (script.includes("currentKey ~= ARGV[1]")) {
+          const raw = prodKv.get(keys[0]);
+          if (!raw) return 'NOT_FOUND';
+          const base = JSON.parse(raw);
+          const curKey = base?.image?.objectKey || null;
+          if (curKey !== (args[0] || null)) return 'CONFLICT';
+          const prevImg = JSON.parse(args[1]);
+          base.image = prevImg;
+          base.updatedAt = args[2];
+          const prevKey = prevImg?.objectKey || null;
+          const enc = JSON.stringify(base);
+          prodKv.set(keys[0], enc);
+          if (args[3] && args[4]) {
+            if (curKey && curKey !== prevKey) getProdSet(`${args[4]}${curKey}`).delete(args[3]);
+            if (prevKey) getProdSet(`${args[4]}${prevKey}`).add(args[3]);
+          }
           return `OK:${enc}`;
         }
         throw new Error('Unhandled Lua script in E2E test');
       },
     };
 
-    const prodR2Client = {
-      async send(cmd) {
-        const name = cmd?.constructor?.name || '';
-        const input = cmd?.input || {};
-        if (name === 'PutObjectCommand') {
-          prodR2.set(input.Key, {
-            buffer: Buffer.from(input.Body),
-            contentType: input.ContentType,
-          });
-          return {};
-        }
-        if (name === 'GetObjectCommand') {
-          const item = prodR2.get(input.Key);
-          if (!item) {
-            const e = new Error('NoSuchKey');
-            e.name = 'NoSuchKey';
-            throw e;
-          }
-          return {
-            Body: Readable.from([item.buffer]),
-            ContentType: item.contentType,
-            ContentLength: item.buffer.length,
-          };
-        }
-        if (name === 'DeleteObjectCommand') {
-          prodR2.delete(input.Key);
-          return {};
-        }
-        return {};
-      },
-    };
+    const prodSupabaseClient = createInMemorySupabaseClient({
+      objects: prodSupabase,
+    });
 
     const e2eEnv = loadEnv({
       NODE_ENV: 'production',
@@ -5534,11 +5584,9 @@ describe('DCP Backend API Integration Tests', () => {
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://dcp.example.edu',
       CORS_ORIGIN: 'https://dcp.example.edu',
-      STORAGE_DRIVER: 'r2',
-      R2_ENDPOINT: 'https://r2-private.internal.example',
-      R2_ACCESS_KEY_ID: 'key',
-      R2_SECRET_ACCESS_KEY: 'secret',
-      R2_BUCKET_NAME: 'dcp-private',
+      SUPABASE_URL: 'https://e2e-prod.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'e2e-prod-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-private',
       RATE_LIMIT_AUTH_MAX: 5,
       RATE_LIMIT_API_MAX: 100,
     });
@@ -5555,7 +5603,7 @@ describe('DCP Backend API Integration Tests', () => {
     });
     const e2eStorage = storageService.createStorageService({
       env: e2eEnv,
-      r2Client: prodR2Client,
+      supabaseClient: prodSupabaseClient,
     });
 
     const e2eApp = createApp({
@@ -5684,7 +5732,7 @@ describe('DCP Backend API Integration Tests', () => {
       200
     );
 
-    // Student registers via CSRF/CORS origin, uploads R2 image, deletes unbound draft, re-uploads, submits complaint
+    // Student registers via CSRF/CORS origin, uploads Supabase image, deletes unbound draft, re-uploads, submits complaint
     const stuReg = await request(e2eApp)
       .post('/api/v1/auth/student/register')
       .set('X-Forwarded-For', '203.0.113.12')
@@ -5713,7 +5761,7 @@ describe('DCP Backend API Integration Tests', () => {
       ).status,
       200
     );
-    assert.equal(prodR2.has(draftUp.body.data.objectKey), false);
+    assert.equal(prodSupabase.has(draftUp.body.data.objectKey), false);
 
     // Final photo upload via CSRF-protected cookie + submit complaint
     const photoUp = await request(e2eApp)
@@ -5743,7 +5791,7 @@ describe('DCP Backend API Integration Tests', () => {
       `https://dcp.example.edu/api/v1/uploads/issues/${photoFile}`
     );
 
-    // Assigned worker streams R2 photo via backend proxy cleanly
+    // Assigned worker streams Supabase photo via backend proxy cleanly
     assert.equal(
       (
         await request(e2eApp)
@@ -6092,6 +6140,7 @@ describe('DCP Backend API Integration Tests', () => {
           if (data.uploadedById !== args[0] || data.uploadedByRole !== args[1]) return 'FORBIDDEN';
           if (data.issueId) return 'BOUND';
           data.deleting = true;
+          data.deletingAtMs = Number(args[2]);
           const enc = JSON.stringify(data);
           kv.set(keys[0], enc);
           return `OK:${enc}`;
@@ -6100,14 +6149,45 @@ describe('DCP Backend API Integration Tests', () => {
           const raw = kv.get(keys[0]);
           if (!raw) return 'NOT_FOUND';
           const data = JSON.parse(raw);
-          if (data.deleting) return 'BUSY';
+          const nowMs = Number(args[0]);
+          const staleLeaseMs = Number(args[1]) || 300_000;
+          if (data.deleting) {
+            const deletingAtMs = Number(data.deletingAtMs);
+            if (!(deletingAtMs && nowMs - deletingAtMs >= staleLeaseMs)) return 'BUSY';
+          }
           if (data.issueId) return 'BOUND';
-          if (typeof data.expiresAtMs !== 'number' || data.expiresAtMs > Number(args[0])) {
+          if (typeof data.expiresAtMs !== 'number' || data.expiresAtMs > nowMs) {
             return 'NOT_EXPIRED';
           }
           data.deleting = true;
+          data.deletingAtMs = nowMs;
           const enc = JSON.stringify(data);
           kv.set(keys[0], enc);
+          return `OK:${enc}`;
+        }
+        if (script.includes("redis.call('GET', KEYS[1]) == ARGV[1]")) {
+          if (kv.get(keys[0]) === args[0]) {
+            kv.delete(keys[0]);
+            return 1;
+          }
+          return 0;
+        }
+        if (script.includes("currentKey ~= ARGV[1]")) {
+          const raw = kv.get(keys[0]);
+          if (!raw) return 'NOT_FOUND';
+          const base = JSON.parse(raw);
+          const curKey = base?.image?.objectKey || null;
+          if (curKey !== (args[0] || null)) return 'CONFLICT';
+          const prevImg = JSON.parse(args[1]);
+          base.image = prevImg;
+          base.updatedAt = args[2];
+          const prevKey = prevImg?.objectKey || null;
+          const enc = JSON.stringify(base);
+          kv.set(keys[0], enc);
+          if (args[3] && args[4]) {
+            if (curKey && curKey !== prevKey) getS(`${args[4]}${curKey}`).delete(args[3]);
+            if (prevKey) getS(`${args[4]}${prevKey}`).add(args[3]);
+          }
           return `OK:${enc}`;
         }
         throw new Error('Unhandled Lua script');
@@ -6130,48 +6210,9 @@ describe('DCP Backend API Integration Tests', () => {
       },
     };
 
-    const r2Objects = new Map();
-    let failNextR2Put = false;
-    let r2DelayMs = 0;
-
-    const r2MockClient = {
-      async send(cmd) {
-        const name = cmd?.constructor?.name || '';
-        const input = cmd?.input || {};
-        if (name === 'PutObjectCommand') {
-          if (r2DelayMs > 0) {
-            await new Promise((r) => setTimeout(r, r2DelayMs));
-          }
-          if (failNextR2Put) {
-            failNextR2Put = false;
-            throw new Error('R2 write outage');
-          }
-          r2Objects.set(input.Key, {
-            buffer: Buffer.from(input.Body),
-            contentType: input.ContentType,
-          });
-          return {};
-        }
-        if (name === 'GetObjectCommand') {
-          const item = r2Objects.get(input.Key);
-          if (!item) {
-            const e = new Error('NoSuchKey');
-            e.name = 'NoSuchKey';
-            throw e;
-          }
-          return {
-            Body: Readable.from([item.buffer]),
-            ContentType: item.contentType,
-            ContentLength: item.buffer.length,
-          };
-        }
-        if (name === 'DeleteObjectCommand') {
-          r2Objects.delete(input.Key);
-          return {};
-        }
-        return {};
-      },
-    };
+    const supObjects = new Map();
+    const supMockClient = createInMemorySupabaseClient({ objects: supObjects });
+    const supRemAudit = supMockClient.audit;
 
     let failEscalationSchedule = false;
     const localQueues = {
@@ -6204,11 +6245,9 @@ describe('DCP Backend API Integration Tests', () => {
       APP_URL: 'https://remediated.example.edu',
       FRONTEND_URL: 'https://portal.example.edu',
       CORS_ORIGIN: 'https://portal.example.edu',
-      STORAGE_DRIVER: 'r2',
-      R2_ENDPOINT: 'https://r2-private.internal.example',
-      R2_ACCESS_KEY_ID: 'key',
-      R2_SECRET_ACCESS_KEY: 'secret',
-      R2_BUCKET_NAME: 'dcp-private',
+      SUPABASE_URL: 'https://remediated.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'remediated-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-private',
       MAX_UNBOUND_UPLOADS_PER_USER: 2,
       UNBOUND_UPLOAD_TTL_SECONDS: 60,
       RATE_LIMIT_API_MAX: 3,
@@ -6229,7 +6268,7 @@ describe('DCP Backend API Integration Tests', () => {
     });
     const prodStorage = storageService.createStorageService({
       env: customSecretEnv,
-      r2Client: r2MockClient,
+      supabaseClient: supMockClient,
     });
 
     const rlMap = new Map();
@@ -6476,7 +6515,7 @@ describe('DCP Backend API Integration Tests', () => {
     rlMap.clear();
 
     // 5. Concurrent atomic unbound upload quota reservation & rollback on storage failure
-    r2DelayMs = 40;
+    supRemAudit.delayMs = 40;
     const burst = await Promise.all(
       Array.from({ length: 5 }, (_, idx) =>
         request(prodApp)
@@ -6485,14 +6524,14 @@ describe('DCP Backend API Integration Tests', () => {
           .attach('image', validPng, { filename: `conc-${idx}.png`, contentType: 'image/png' })
       )
     );
-    r2DelayMs = 0;
+    supRemAudit.delayMs = 0;
     const burstOk = burst.filter((r) => r.status === 201);
     const burstBlocked = burst.filter((r) => r.status === 429);
     assert.equal(burstOk.length, 2, 'Exactly 2 concurrent uploads allowed within quota=2');
     assert.equal(burstBlocked.length, 3, 'Excess concurrent uploads blocked atomically with 429');
-    assert.equal(r2Objects.size, 2);
+    assert.equal(supObjects.size, 2);
 
-    // Delete 1 unbound draft -> quota frees cleanly -> verify storage Put failure releases reservation!
+    // Delete 1 unbound draft -> quota frees cleanly -> verify storage upload failure releases reservation!
     const draftToDelFile = path.basename(burstOk[0].body.data.objectKey);
     assert.equal(
       (
@@ -6502,11 +6541,11 @@ describe('DCP Backend API Integration Tests', () => {
       ).status,
       200
     );
-    failNextR2Put = true;
+    supRemAudit.failNextUpload = true;
     const failedUp = await request(prodApp)
       .post('/api/v1/uploads/issues')
       .set('Authorization', `Bearer ${sAToken}`)
-      .attach('image', validPng, { filename: 'fail-r2.png', contentType: 'image/png' });
+      .attach('image', validPng, { filename: 'fail-sup.png', contentType: 'image/png' });
     assert.equal(failedUp.status, 502);
 
     // Quota still has 1 free slot after failed upload released its reservation cleanly
@@ -6761,7 +6800,7 @@ describe('DCP Backend API Integration Tests', () => {
     assert.equal(replaceRes.status, 201);
     const replacedKey = replaceRes.body.data.objectKey;
     assert.equal(getS(`dcp:upload:refs:${keptDraftKey}`).size, 0);
-    assert.equal(r2Objects.has(keptDraftKey), false);
+    assert.equal(supObjects.has(keptDraftKey), false);
     assert.ok(getS(`dcp:upload:refs:${replacedKey}`).has(createdIssueId));
     assert.equal(scanCalls, 0);
 
@@ -7131,6 +7170,10 @@ describe('DCP Backend API Integration Tests', () => {
       },
     };
 
+    const rotSupabaseClient = createInMemorySupabaseClient();
+    const rotStorage = storageService.createStorageService({
+      supabaseClient: rotSupabaseClient,
+    });
     const envV1 = loadEnv({
       NODE_ENV: 'production',
       JWT_SECRET: sharedJwtSecret,
@@ -7138,6 +7181,9 @@ describe('DCP Backend API Integration Tests', () => {
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://portal.example.edu',
       CORS_ORIGIN: 'https://portal.example.edu',
+      SUPABASE_URL: 'https://rot-test.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'rot-test-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-rot-bucket',
     });
     const blacklistV1 = tokenBlacklist.createTokenBlacklistService({
       env: envV1,
@@ -7154,6 +7200,7 @@ describe('DCP Backend API Integration Tests', () => {
       services: createTestServices(mockPrisma, spyQueues, {
         tokenBlacklist: blacklistV1,
         metadata: metadataV1,
+        storage: rotStorage,
       }),
     });
 
@@ -7290,7 +7337,6 @@ describe('DCP Backend API Integration Tests', () => {
       .attach('image', validPng, { filename: 'rot.png', contentType: 'image/png' });
     assert.equal(rotUploadRes.status, 201);
     const rotFileName = path.basename(rotUploadRes.body.data.objectKey);
-    createdUploadFiles.push(rotFileName);
 
     const rotIssueRes = await request(appV1)
       .post('/api/v1/issues')
@@ -7312,6 +7358,9 @@ describe('DCP Backend API Integration Tests', () => {
       APP_URL: 'https://dcp.example.edu',
       FRONTEND_URL: 'https://portal.example.edu',
       CORS_ORIGIN: 'https://portal.example.edu',
+      SUPABASE_URL: 'https://rot-test.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'rot-test-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'dcp-rot-bucket',
     });
     const blacklistV2 = tokenBlacklist.createTokenBlacklistService({
       env: envV2,
@@ -7328,6 +7377,7 @@ describe('DCP Backend API Integration Tests', () => {
       services: createTestServices(mockPrisma, spyQueues, {
         tokenBlacklist: blacklistV2,
         metadata: metadataV2,
+        storage: rotStorage,
       }),
     });
 

@@ -100,12 +100,9 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().optional().default(''),
   EMAIL_TRANSPORT: z.enum(['smtp', 'json']).optional(),
   ADMIN_EMAIL: z.string().email().optional().or(z.literal('')).default(''),
-  STORAGE_DRIVER: z.enum(['auto', 'r2', 'local']).default('auto'),
-  R2_ENDPOINT: z.string().optional().default(''),
-  R2_REGION: z.string().default('auto'),
-  R2_ACCESS_KEY_ID: z.string().optional().default(''),
-  R2_SECRET_ACCESS_KEY: z.string().optional().default(''),
-  R2_BUCKET_NAME: z.string().optional().default(''),
+  SUPABASE_URL: z.string().optional().default(''),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
+  SUPABASE_STORAGE_BUCKET: z.string().optional().default(''),
   MAX_UPLOAD_SIZE_MB: z.coerce.number().positive().max(25).default(5),
   UNBOUND_UPLOAD_TTL_SECONDS: z.coerce
     .number()
@@ -260,6 +257,120 @@ function isPlaceholderRedisPassword(password) {
   return (
     normalized.includes('change-this') || normalized.includes('replace-with')
   );
+}
+
+export function isPlaceholderSupabaseValue(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  return (
+    normalized.includes('your_project_id') ||
+    normalized.includes('your-project-id') ||
+    normalized.includes('<project-id>') ||
+    normalized.includes('<your-project-id>') ||
+    normalized.includes('your_supabase_secret_key') ||
+    normalized.includes('your_supabase_service_role_key') ||
+    normalized.includes('change-this') ||
+    normalized.includes('replace-with')
+  );
+}
+
+export function isValidSupabaseBucketName(bucketName) {
+  const trimmed = String(bucketName ?? '').trim();
+  if (!trimmed || trimmed.length > 63 || trimmed.includes('..')) {
+    return false;
+  }
+  return /^[a-z0-9][a-z0-9._-]{0,62}$/.test(trimmed);
+}
+
+function validateCompleteSupabaseSettings({
+  supabaseUrl,
+  supabaseServiceRoleKey,
+  supabaseStorageBucket,
+  nodeEnv,
+}) {
+  if (
+    isPlaceholderSupabaseValue(supabaseUrl) ||
+    isPlaceholderSupabaseValue(supabaseServiceRoleKey)
+  ) {
+    throw new Error(
+      'Supabase Storage cannot use sample placeholder values for SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.'
+    );
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(supabaseUrl);
+  } catch {
+    throw new Error('SUPABASE_URL must be a valid URL.');
+  }
+
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    throw new Error('SUPABASE_URL must use https:// or http://.');
+  }
+  if (nodeEnv === 'production' && parsedUrl.protocol !== 'https:') {
+    throw new Error('SUPABASE_URL must use https:// in production.');
+  }
+
+  if (!isValidSupabaseBucketName(supabaseStorageBucket)) {
+    throw new Error(
+      'SUPABASE_STORAGE_BUCKET must be 1-63 lowercase alphanumeric characters, dots, underscores, or hyphens.'
+    );
+  }
+
+  return true;
+}
+
+export function assertValidSupabaseStorageConfig(sourceEnv = {}) {
+  const supabaseUrl = String(sourceEnv?.SUPABASE_URL ?? '').trim();
+  const supabaseServiceRoleKey = String(
+    sourceEnv?.SUPABASE_SERVICE_ROLE_KEY ?? ''
+  ).trim();
+  const supabaseStorageBucket = String(
+    sourceEnv?.SUPABASE_STORAGE_BUCKET ?? ''
+  ).trim();
+  const nodeEnv = sourceEnv?.NODE_ENV || 'development';
+
+  const missing = [];
+  if (!supabaseUrl) missing.push('SUPABASE_URL');
+  if (!supabaseServiceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!supabaseStorageBucket) missing.push('SUPABASE_STORAGE_BUCKET');
+  if (missing.length > 0) {
+    throw new Error(
+      `Supabase Storage configuration is incomplete; missing: ${missing.join(', ')}.`
+    );
+  }
+
+  return validateCompleteSupabaseSettings({
+    supabaseUrl,
+    supabaseServiceRoleKey,
+    supabaseStorageBucket,
+    nodeEnv,
+  });
+}
+
+function resolveSupabaseEnvConfig({
+  supabaseUrl,
+  supabaseServiceRoleKey,
+  supabaseStorageBucket,
+  nodeEnv,
+}) {
+  const hasUrl = Boolean(supabaseUrl);
+  const hasKey = Boolean(supabaseServiceRoleKey);
+
+  // Allow non-storage scripts (such as db-init) and unconfigured local/test imports
+  // when neither Supabase URL nor service-role key is supplied.
+  if (!hasUrl && !hasKey) {
+    return false;
+  }
+
+  return assertValidSupabaseStorageConfig({
+    SUPABASE_URL: supabaseUrl,
+    SUPABASE_SERVICE_ROLE_KEY: supabaseServiceRoleKey,
+    SUPABASE_STORAGE_BUCKET: supabaseStorageBucket,
+    NODE_ENV: nodeEnv,
+  });
 }
 
 export function parseJwtExpiresIn(rawExpiresIn) {
@@ -503,19 +614,15 @@ export function loadEnv(source = process.env) {
         : 'disabled'
       : data.SWAGGER_ACCESS;
 
-  const hasR2Config = Boolean(
-    data.R2_ENDPOINT &&
-      data.R2_ACCESS_KEY_ID &&
-      data.R2_SECRET_ACCESS_KEY &&
-      data.R2_BUCKET_NAME
-  );
-
-  const storageDriver =
-    data.STORAGE_DRIVER === 'auto'
-      ? hasR2Config
-        ? 'r2'
-        : 'local'
-      : data.STORAGE_DRIVER;
+  const supabaseUrl = data.SUPABASE_URL.trim();
+  const supabaseServiceRoleKey = data.SUPABASE_SERVICE_ROLE_KEY.trim();
+  const supabaseStorageBucket = data.SUPABASE_STORAGE_BUCKET.trim();
+  const hasSupabaseConfig = resolveSupabaseEnvConfig({
+    supabaseUrl,
+    supabaseServiceRoleKey,
+    supabaseStorageBucket,
+    nodeEnv: data.NODE_ENV,
+  });
 
   const hasSmtpConfig = Boolean(data.SMTP_USER && data.SMTP_PASS);
   const emailTransport =
@@ -571,8 +678,10 @@ export function loadEnv(source = process.env) {
     SMTP_SECURE: smtpSecure,
     EMAIL_FROM: data.EMAIL_FROM || data.SMTP_USER || 'no-reply@dcp.local',
     EMAIL_TRANSPORT: emailTransport,
-    HAS_R2_CONFIG: hasR2Config,
-    STORAGE_DRIVER: storageDriver,
+    SUPABASE_URL: supabaseUrl,
+    SUPABASE_SERVICE_ROLE_KEY: supabaseServiceRoleKey,
+    SUPABASE_STORAGE_BUCKET: supabaseStorageBucket,
+    HAS_SUPABASE_CONFIG: hasSupabaseConfig,
     RUN_WORKERS_IN_PROCESS: runWorkersInProcess,
     CORS_ORIGINS: corsOrigins,
     MAX_UPLOAD_SIZE_BYTES: Math.floor(data.MAX_UPLOAD_SIZE_MB * 1024 * 1024),

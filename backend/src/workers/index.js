@@ -16,6 +16,13 @@ export async function runUploadCleanupSweep(options = {}) {
   const metaSvc = options.metadataService || issueMetadata;
   const storSvc = options.storageService || storageService;
   const appEnv = options.env || env;
+  if (!options.storageService && !appEnv?.HAS_SUPABASE_CONFIG) {
+    return {
+      deleted: 0,
+      skipped: 0,
+      abortedReason: 'SUPABASE_NOT_CONFIGURED',
+    };
+  }
   try {
     return await metaSvc.cleanupExpiredUploads({
       storageService: storSvc,
@@ -34,6 +41,11 @@ export async function runUploadCleanupSweep(options = {}) {
 export function startWorkers(options = {}) {
   if (activeWorkers.length > 0) {
     return activeWorkers;
+  }
+  if (!env.HAS_SUPABASE_CONFIG) {
+    logger.warn(
+      'Supabase Storage is not configured; periodic expired upload cleanup will wait until SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET are set'
+    );
   }
   const emailWorker = startEmailWorker();
   const escalationWorker = startEscalationWorker();

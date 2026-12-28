@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import env from '../config/env.js';
 import { getRedisClient, isRedisReady } from '../config/redis.js';
 import ApiError from '../utils/ApiError.js';
+import { resolveRecordStorageProvider } from './storage.service.js';
 import logger from '../utils/logger.js';
 
 const metaKey = (issueId) => `dcp:issue:${issueId}:meta`;
 const historyKey = (issueId) => `dcp:issue:${issueId}:history`;
+const imageLockKey = (issueId) => `dcp:issue:${issueId}:image-lock`;
 const escalationLockKey = (issueId, level) =>
   `dcp:issue:${issueId}:escalated:${String(level).toLowerCase()}`;
 const uploadKey = (objectKey) => `dcp:upload:${objectKey}`;
@@ -21,6 +23,7 @@ const userUnboundKey = (role, userId) => `${UNBOUND_USER_PREFIX}${role}:${userId
 const sharedMemoryMeta = new Map();
 const sharedMemoryHistory = new Map();
 const sharedMemoryEscalationLocks = new Set();
+const sharedMemoryImageLocks = new Map();
 const sharedMemoryUploads = new Map();
 const sharedMemoryUploadRefs = new Map();
 
@@ -104,7 +107,9 @@ data['expiresAtMs'] = tonumber(ARGV[3])
 local encoded = cjson.encode(data)
 redis.call('SET', KEYS[1], encoded)
 redis.call('ZADD', KEYS[2], tonumber(ARGV[3]), ARGV[4])
-redis.call('ZADD', KEYS[3], tonumber(ARGV[3]), ARGV[4])
+if KEYS[3] and KEYS[3] ~= '' then
+  redis.call('ZADD', KEYS[3], tonumber(ARGV[3]), ARGV[4])
+end
 redis.call('SREM', KEYS[4], ARGV[1])
 return 'OK:' .. encoded
 `;
@@ -125,6 +130,7 @@ if data['issueId'] and data['issueId'] ~= cjson.null and data['issueId'] ~= '' t
   return 'BOUND'
 end
 data['deleting'] = true
+data['deletingAtMs'] = tonumber(ARGV[3])
 local encoded = cjson.encode(data)
 redis.call('SET', KEYS[1], encoded)
 return 'OK:' .. encoded
@@ -136,18 +142,64 @@ if not raw then
   return 'NOT_FOUND'
 end
 local data = cjson.decode(raw)
+local nowMs = tonumber(ARGV[1])
+local staleLeaseMs = tonumber(ARGV[2]) or 300000
 if data['deleting'] == true then
-  return 'BUSY'
+  local deletingAtMs = tonumber(data['deletingAtMs'])
+  if not (deletingAtMs and (nowMs - deletingAtMs) >= staleLeaseMs) then
+    return 'BUSY'
+  end
 end
 if data['issueId'] and data['issueId'] ~= cjson.null and data['issueId'] ~= '' then
   return 'BOUND'
 end
-if not (data['expiresAtMs'] and type(data['expiresAtMs']) == 'number' and data['expiresAtMs'] <= tonumber(ARGV[1])) then
+if not (data['expiresAtMs'] and type(data['expiresAtMs']) == 'number' and data['expiresAtMs'] <= nowMs) then
   return 'NOT_EXPIRED'
 end
 data['deleting'] = true
+data['deletingAtMs'] = nowMs
 local encoded = cjson.encode(data)
 redis.call('SET', KEYS[1], encoded)
+return 'OK:' .. encoded
+`;
+
+const ATOMIC_RELEASE_IMAGE_LOCK_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
+const ATOMIC_CAS_RESTORE_IMAGE_LUA = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+  return 'NOT_FOUND'
+end
+local base = cjson.decode(raw)
+local currentKey = nil
+if type(base['image']) == 'table' and type(base['image']['objectKey']) == 'string' and base['image']['objectKey'] ~= '' then
+  currentKey = base['image']['objectKey']
+end
+if currentKey ~= ARGV[1] then
+  return 'CONFLICT'
+end
+local prevImage = cjson.decode(ARGV[2])
+base['image'] = prevImage
+base['updatedAt'] = ARGV[3]
+local prevKey = nil
+if type(prevImage) == 'table' and type(prevImage['objectKey']) == 'string' and prevImage['objectKey'] ~= '' then
+  prevKey = prevImage['objectKey']
+end
+local encoded = cjson.encode(base)
+redis.call('SET', KEYS[1], encoded)
+if ARGV[4] and ARGV[4] ~= '' and ARGV[5] and ARGV[5] ~= '' then
+  if currentKey and currentKey ~= prevKey then
+    redis.call('SREM', ARGV[5] .. currentKey, ARGV[4])
+  end
+  if prevKey then
+    redis.call('SADD', ARGV[5] .. prevKey, ARGV[4])
+  end
+end
 return 'OK:' .. encoded
 `;
 
@@ -281,6 +333,9 @@ export function createMetadataService(defaultOptions = {}) {
   const memoryEscalationLocks =
     defaultOptions.memoryEscalationLocks ||
     (hasCustomDeps ? new Set() : sharedMemoryEscalationLocks);
+  const memoryImageLocks =
+    defaultOptions.memoryImageLocks ||
+    (hasCustomDeps ? new Map() : sharedMemoryImageLocks);
   const memoryUploads =
     defaultOptions.memoryUploads ||
     (hasCustomDeps ? new Map() : sharedMemoryUploads);
@@ -568,8 +623,140 @@ export function createMetadataService(defaultOptions = {}) {
     memoryMeta.clear();
     memoryHistory.clear();
     memoryEscalationLocks.clear();
+    memoryImageLocks.clear();
     memoryUploads.clear();
     memoryUploadRefs.clear();
+  }
+
+  async function acquireIssueImageLock(issueId, options = {}) {
+    const isProduction = isProductionMode(options);
+    const lockId = imageLockKey(issueId);
+    const ttlMs = Math.max(1000, Number(options.ttlMs ?? 35_000));
+    const nowMs = options.nowMs ?? Date.now();
+    const token = crypto.randomUUID();
+
+    if (checkRedisReady()) {
+      try {
+        const res = await getRedis().set(lockId, token, {
+          NX: true,
+          PX: ttlMs,
+        });
+        if (res === 'OK') {
+          memoryImageLocks.delete(lockId);
+          return { acquired: true, token };
+        }
+        return { acquired: false, token: null };
+      } catch (err) {
+        logger.warn('Redis acquireIssueImageLock failed', {
+          issueId,
+          error: err.message,
+        });
+        if (isProduction) {
+          throw new ApiError(503, 'Issue metadata service temporarily unavailable');
+        }
+      }
+    } else if (isProduction) {
+      throw new ApiError(503, 'Issue metadata service temporarily unavailable');
+    }
+
+    const existing = memoryImageLocks.get(lockId);
+    if (existing && existing.expiresAtMs > nowMs) {
+      return { acquired: false, token: null };
+    }
+    memoryImageLocks.set(lockId, {
+      token,
+      expiresAtMs: nowMs + ttlMs,
+    });
+    return { acquired: true, token };
+  }
+
+  async function releaseIssueImageLock(issueId, token) {
+    if (!issueId || !token) {
+      return;
+    }
+    const lockId = imageLockKey(issueId);
+    const mem = memoryImageLocks.get(lockId);
+    if (mem?.token === token) {
+      memoryImageLocks.delete(lockId);
+    }
+
+    if (checkRedisReady()) {
+      try {
+        await getRedis().eval(ATOMIC_RELEASE_IMAGE_LOCK_LUA, {
+          keys: [lockId],
+          arguments: [String(token)],
+        });
+      } catch (err) {
+        logger.warn('Redis releaseIssueImageLock failed', {
+          issueId,
+          error: err.message,
+        });
+      }
+    }
+  }
+
+  async function restoreIssueImageMetadataIfUnchanged(
+    issueId,
+    expectedObjectKey,
+    previousImageMeta,
+    options = {}
+  ) {
+    const nowIso = new Date().toISOString();
+    const isProduction = isProductionMode(options);
+    const normalizedPrev = previousImageMeta ?? null;
+
+    if (checkRedisReady()) {
+      try {
+        const res = await getRedis().eval(ATOMIC_CAS_RESTORE_IMAGE_LUA, {
+          keys: [metaKey(issueId)],
+          arguments: [
+            String(expectedObjectKey || ''),
+            JSON.stringify(normalizedPrev),
+            nowIso,
+            String(issueId),
+            UPLOAD_REF_PREFIX,
+          ],
+        });
+        if (res === 'NOT_FOUND') {
+          return { restored: false, reason: 'NOT_FOUND' };
+        }
+        if (res === 'CONFLICT') {
+          return { restored: false, reason: 'CONFLICT' };
+        }
+        if (typeof res === 'string' && res.startsWith('OK:')) {
+          memoryMeta.delete(issueId);
+          return {
+            restored: true,
+            metadata: hydrateMetadata(JSON.parse(res.slice(3))),
+          };
+        }
+      } catch (err) {
+        logger.warn('Redis restoreIssueImageMetadataIfUnchanged failed', {
+          issueId,
+          expectedObjectKey,
+          error: err.message,
+        });
+        if (isProduction) {
+          throw new ApiError(503, 'Issue metadata service temporarily unavailable');
+        }
+      }
+    } else if (isProduction) {
+      throw new ApiError(503, 'Issue metadata service temporarily unavailable');
+    }
+
+    const existing = memoryMeta.get(issueId) || null;
+    if (!existing) {
+      return { restored: false, reason: 'NOT_FOUND' };
+    }
+    const currentKey = existing?.image?.objectKey || null;
+    if (currentKey !== (expectedObjectKey || null)) {
+      return { restored: false, reason: 'CONFLICT' };
+    }
+    const next = mergeMetadata(existing, { image: normalizedPrev }, nowIso);
+    const prevKey = normalizedPrev?.objectKey || null;
+    memoryMeta.set(issueId, next);
+    syncMemoryUploadRef(issueId, currentKey, prevKey);
+    return { restored: true, metadata: hydrateMetadata(next) };
   }
 
   async function countActiveUnboundUploads(
@@ -754,7 +941,7 @@ export function createMetadataService(defaultOptions = {}) {
       url: uploadData.url || null,
       mimeType: uploadData.mimeType || null,
       size: uploadData.size ?? null,
-      storageProvider: uploadData.storageProvider || 'local',
+      storageProvider: uploadData.storageProvider || 'supabase',
       uploadedById: uploadData.uploadedById,
       uploadedByRole: uploadData.uploadedByRole,
       issueId: uploadData.issueId || null,
@@ -926,12 +1113,21 @@ export function createMetadataService(defaultOptions = {}) {
 
   async function unbindUploadFromIssue(
     objectKey,
-    { issueId, nowMs = Date.now(), env: callEnv } = {}
+    {
+      issueId,
+      nowMs = Date.now(),
+      expiresAtMs: explicitExpiresAtMs,
+      includeUserQuotaIndex = true,
+      env: callEnv,
+    } = {}
   ) {
     if (!objectKey || !issueId) return false;
     const appEnv = callEnv || defaultEnv;
     const ttlSeconds = Number(appEnv?.UNBOUND_UPLOAD_TTL_SECONDS ?? 3600);
-    const expiresAtMs = nowMs + Math.max(1, ttlSeconds) * 1000;
+    const expiresAtMs =
+      typeof explicitExpiresAtMs === 'number'
+        ? explicitExpiresAtMs
+        : nowMs + Math.max(1, ttlSeconds) * 1000;
     const expiresAtIso = new Date(expiresAtMs).toISOString();
 
     if (checkRedisReady()) {
@@ -946,7 +1142,9 @@ export function createMetadataService(defaultOptions = {}) {
           keys: [
             uploadKey(objectKey),
             UNBOUND_EXPIRES_KEY,
-            userUnboundKey(parsed.uploadedByRole, parsed.uploadedById),
+            includeUserQuotaIndex
+              ? userUnboundKey(parsed.uploadedByRole, parsed.uploadedById)
+              : '',
             uploadRefKey(objectKey),
           ],
           arguments: [
@@ -1069,21 +1267,71 @@ export function createMetadataService(defaultOptions = {}) {
       return { status: 'BOUND', record: null };
     }
 
-    const updated = { ...existing, deleting: true };
+    const updated = { ...existing, deleting: true, deletingAtMs: nowMs };
     memoryUploads.set(objectKey, updated);
     return { status: 'OK', record: { ...updated } };
   }
 
-  async function releaseUploadDeletionClaim(objectKey) {
+  function buildNextCleanupRetryState(record, options = {}) {
+    const next = { ...record };
+    delete next.deleting;
+    delete next.deletingAtMs;
+
+    if (!options.scheduleRetryOnFailure) {
+      return { exhausted: false, nextRecord: next, nextExpiresAtMs: null };
+    }
+
+    const nowMs = options.nowMs ?? Date.now();
+    const cleanupAttempts = (Number(record.cleanupAttempts) || 0) + 1;
+    const maxRetries = options.maxCleanupRetries ?? 5;
+    next.cleanupAttempts = cleanupAttempts;
+    next.lastCleanupErrorAt = new Date(nowMs).toISOString();
+
+    if (cleanupAttempts >= maxRetries) {
+      next.cleanupExhausted = true;
+      return { exhausted: true, nextRecord: next, nextExpiresAtMs: null };
+    }
+
+    const baseBackoffMs = options.retryBackoffMs ?? 60_000;
+    const delayMs =
+      baseBackoffMs <= 0
+        ? 0
+        : Math.min(baseBackoffMs * 2 ** (cleanupAttempts - 1), 900_000);
+    const nextExpiresAtMs = nowMs + delayMs;
+    next.expiresAtMs = nextExpiresAtMs;
+    next.expiresAt = new Date(nextExpiresAtMs).toISOString();
+    return { exhausted: false, nextRecord: next, nextExpiresAtMs };
+  }
+
+  async function releaseUploadDeletionClaim(objectKey, options = {}) {
     if (checkRedisReady()) {
       try {
         const client = getRedis();
         const raw = await client.get(uploadKey(objectKey));
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed.deleting) {
-            delete parsed.deleting;
-            await client.set(uploadKey(objectKey), JSON.stringify(parsed));
+          if (parsed.deleting || options.scheduleRetryOnFailure) {
+            const { exhausted, nextRecord, nextExpiresAtMs } =
+              buildNextCleanupRetryState(parsed, options);
+            await client.set(uploadKey(objectKey), JSON.stringify(nextRecord));
+            if (exhausted) {
+              await removeFromUnboundIndexes(objectKey, nextRecord);
+              logger.error(
+                'Exhausted upload cleanup retries; unscheduling further automatic attempts',
+                { objectKey, cleanupAttempts: nextRecord.cleanupAttempts }
+              );
+            } else if (typeof nextExpiresAtMs === 'number') {
+              await client.zAdd(UNBOUND_EXPIRES_KEY, {
+                score: nextExpiresAtMs,
+                value: String(objectKey),
+              });
+              if (nextRecord.uploadedByRole && nextRecord.uploadedById) {
+                await client.zRem(
+                  userUnboundKey(nextRecord.uploadedByRole, nextRecord.uploadedById),
+                  String(objectKey)
+                );
+              }
+            }
           }
         }
       } catch (err) {
@@ -1095,10 +1343,15 @@ export function createMetadataService(defaultOptions = {}) {
     }
 
     const mem = memoryUploads.get(objectKey);
-    if (mem && mem.deleting) {
-      const next = { ...mem };
-      delete next.deleting;
-      memoryUploads.set(objectKey, next);
+    if (mem && (mem.deleting || options.scheduleRetryOnFailure)) {
+      const { exhausted, nextRecord } = buildNextCleanupRetryState(mem, options);
+      memoryUploads.set(objectKey, nextRecord);
+      if (exhausted) {
+        logger.error(
+          'Exhausted upload cleanup retries in memory store',
+          { objectKey, cleanupAttempts: nextRecord.cleanupAttempts }
+        );
+      }
     }
   }
 
@@ -1250,6 +1503,7 @@ export function createMetadataService(defaultOptions = {}) {
           record &&
           !record.issueId &&
           !record.deleting &&
+          !record.cleanupExhausted &&
           typeof record.expiresAtMs === 'number' &&
           record.expiresAtMs <= nowMs &&
           (!userFilter ||
@@ -1294,7 +1548,7 @@ export function createMetadataService(defaultOptions = {}) {
         continue;
       }
 
-      if (record.issueId) {
+      if (record.issueId || record.cleanupExhausted) {
         await removeFromUnboundIndexes(objectKey, record, { userFilter });
         skipped += 1;
         continue;
@@ -1320,12 +1574,13 @@ export function createMetadataService(defaultOptions = {}) {
         continue;
       }
 
+      const staleDeletionLeaseMs = options.staleDeletionLeaseMs ?? 300_000;
       let claimedRecord = null;
       if (usingRedis) {
         try {
           const claimRes = await getRedis().eval(ATOMIC_CLAIM_EXPIRED_DELETE_LUA, {
             keys: [uploadKey(objectKey)],
-            arguments: [String(nowMs)],
+            arguments: [String(nowMs), String(staleDeletionLeaseMs)],
           });
           if (typeof claimRes === 'string' && claimRes.startsWith('OK:')) {
             claimedRecord = JSON.parse(claimRes.slice(3));
@@ -1348,26 +1603,43 @@ export function createMetadataService(defaultOptions = {}) {
           };
         }
       } else {
-        if (record.issueId || record.deleting || record.expiresAtMs > nowMs) {
+        const isActiveDelete =
+          Boolean(record.deleting) &&
+          !(
+            typeof record.deletingAtMs === 'number' &&
+            nowMs - record.deletingAtMs >= staleDeletionLeaseMs
+          );
+        if (
+          record.issueId ||
+          isActiveDelete ||
+          record.cleanupExhausted ||
+          record.expiresAtMs > nowMs
+        ) {
           skipped += 1;
           continue;
         }
-        claimedRecord = { ...record, deleting: true };
+        claimedRecord = { ...record, deleting: true, deletingAtMs: nowMs };
         memoryUploads.set(objectKey, claimedRecord);
       }
 
+      const recordProvider = resolveRecordStorageProvider(claimedRecord);
       try {
         await storageService.deleteIssueImage(objectKey, {
-          storageProvider: claimedRecord.storageProvider,
+          storageProvider: recordProvider,
           env: appEnv,
         });
       } catch (err) {
         logger.warn('Expired upload physical deletion failed; will retry later', {
           objectKey,
-          storageProvider: claimedRecord.storageProvider,
+          storageProvider: recordProvider,
           error: err.message,
         });
-        await releaseUploadDeletionClaim(objectKey);
+        await releaseUploadDeletionClaim(objectKey, {
+          scheduleRetryOnFailure: true,
+          nowMs,
+          retryBackoffMs: options.retryBackoffMs,
+          maxCleanupRetries: options.maxCleanupRetries,
+        });
         skipped += 1;
         continue;
       }
@@ -1389,6 +1661,9 @@ export function createMetadataService(defaultOptions = {}) {
     releaseEscalationClaim,
     markEscalationCompleted,
     clearMemoryIssueMetadata,
+    acquireIssueImageLock,
+    releaseIssueImageLock,
+    restoreIssueImageMetadataIfUnchanged,
     countActiveUnboundUploads,
     reserveUnboundUploadSlot,
     releaseUploadReservation,
@@ -1419,6 +1694,12 @@ export const markEscalationCompleted =
   defaultMetadataService.markEscalationCompleted;
 export const clearMemoryIssueMetadata =
   defaultMetadataService.clearMemoryIssueMetadata;
+export const acquireIssueImageLock =
+  defaultMetadataService.acquireIssueImageLock;
+export const releaseIssueImageLock =
+  defaultMetadataService.releaseIssueImageLock;
+export const restoreIssueImageMetadataIfUnchanged =
+  defaultMetadataService.restoreIssueImageMetadataIfUnchanged;
 export const countActiveUnboundUploads =
   defaultMetadataService.countActiveUnboundUploads;
 export const reserveUnboundUploadSlot =

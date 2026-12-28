@@ -6,7 +6,10 @@ import { getRequestEnv } from '../middlewares/auth.middleware.js';
 import { verifyImageMagicBytes } from '../middlewares/upload.middleware.js';
 import * as defaultMetadataService from '../services/issueMetadata.service.js';
 import * as defaultStorageService from '../services/storage.service.js';
-import { buildCanonicalIssueImageUrl } from '../services/storage.service.js';
+import {
+  buildCanonicalIssueImageUrl,
+  resolveRecordStorageProvider,
+} from '../services/storage.service.js';
 import ApiError from '../utils/ApiError.js';
 import { sendSuccess } from '../utils/ApiResponse.js';
 import { USER_ROLES } from '../utils/constants.js';
@@ -40,6 +43,7 @@ async function cleanupSupersededImageSafely({
     return;
   }
 
+  let prevUploadMeta = null;
   try {
     const refCheck = await metadataService.isImageReferencedByAnyIssue(
       previousObjectKey,
@@ -52,7 +56,7 @@ async function cleanupSupersededImageSafely({
       return;
     }
 
-    const prevUploadMeta = await metadataService.getUploadMetadata(
+    prevUploadMeta = await metadataService.getUploadMetadata(
       previousObjectKey,
       { env: appEnv }
     );
@@ -60,9 +64,11 @@ async function cleanupSupersededImageSafely({
       return;
     }
 
+    const resolvedPreviousProvider =
+      resolveRecordStorageProvider(prevUploadMeta) || previousStorageProvider;
+
     await storageService.deleteIssueImage(previousObjectKey, {
-      storageProvider:
-        prevUploadMeta?.storageProvider || previousStorageProvider,
+      storageProvider: resolvedPreviousProvider,
       env: appEnv,
     });
     await metadataService.finalizeDeleteUploadMetadata(
@@ -71,11 +77,48 @@ async function cleanupSupersededImageSafely({
       { env: appEnv }
     );
   } catch (err) {
-    logger.warn('Failed to clean up superseded complaint image cleanly', {
-      previousObjectKey,
-      currentIssueId,
-      error: err?.message,
-    });
+    logger.warn(
+      'Failed to clean up superseded complaint image; scheduling cleanup retry',
+      {
+        previousObjectKey,
+        currentIssueId,
+        error: err?.message,
+      }
+    );
+
+    if (
+      prevUploadMeta?.issueId === currentIssueId &&
+      typeof metadataService.unbindUploadFromIssue === 'function'
+    ) {
+      try {
+        const postRefCheck = await metadataService.isImageReferencedByAnyIssue(
+          previousObjectKey,
+          {
+            excludeIssueId: currentIssueId,
+            env: appEnv,
+          }
+        );
+        if (!postRefCheck.uncertain && !postRefCheck.referenced) {
+          const nowMs = Date.now();
+          await metadataService.unbindUploadFromIssue(previousObjectKey, {
+            issueId: currentIssueId,
+            nowMs,
+            expiresAtMs: nowMs,
+            includeUserQuotaIndex: false,
+            env: appEnv,
+          });
+        }
+      } catch (retryErr) {
+        logger.warn(
+          'Failed to queue superseded complaint image for retry cleanup',
+          {
+            previousObjectKey,
+            currentIssueId,
+            error: retryErr?.message,
+          }
+        );
+      }
+    }
   }
 }
 
@@ -104,6 +147,7 @@ export async function uploadIssueImage(req, res) {
   let previousIssueMeta = null;
   let preAllocatedObjectKey = null;
   let unboundReservation = null;
+  let imageLockToken = null;
 
   if (issueId) {
     existingIssue = await db.issue.findUnique({
@@ -139,161 +183,285 @@ export async function uploadIssueImage(req, res) {
       );
     }
 
-    previousIssueMeta = await metadataService.getIssueMetadata(
-      existingIssue.id,
-      { env: appEnv }
-    );
-  } else {
-    await metadataService.cleanupExpiredUploads({
-      storageService,
-      userFilter: { role: req.user.role, id: req.user.id },
-      env: appEnv,
-    });
-
-    const maxUnbound = appEnv.MAX_UNBOUND_UPLOADS_PER_USER ?? 5;
-    preAllocatedObjectKey = `issues/${crypto.randomUUID()}.${ext}`;
-    const reserveResult = await metadataService.reserveUnboundUploadSlot(
-      preAllocatedObjectKey,
-      {
-        fileName: path.basename(preAllocatedObjectKey),
-        mimeType: req.file.mimetype,
-        size: req.file.size,
-        uploadedById: req.user.id,
-        uploadedByRole: req.user.role,
-      },
-      { env: appEnv, maxUnbound }
-    );
-
-    if (reserveResult.status === 'QUOTA_EXCEEDED') {
-      throw new ApiError(
-        429,
-        `Maximum of ${maxUnbound} unattached uploads reached. Remove or submit an existing upload before uploading another.`
+    if (typeof metadataService.acquireIssueImageLock === 'function') {
+      const lockRes = await metadataService.acquireIssueImageLock(
+        existingIssue.id,
+        {
+          ttlMs: 35_000,
+          env: appEnv,
+        }
       );
+      if (!lockRes?.acquired) {
+        throw new ApiError(
+          409,
+          'Another image upload or replacement is already in progress for this complaint'
+        );
+      }
+      imageLockToken = lockRes.token;
     }
-    if (reserveResult.status !== 'OK') {
-      throw new ApiError(409, 'Upload slot conflict; please retry');
-    }
-    unboundReservation = reserveResult.record;
   }
 
-  let uploaded;
   try {
-    uploaded = await storageService.uploadIssueImage(req.file, {
-      env: appEnv,
-      ...(preAllocatedObjectKey ? { objectKey: preAllocatedObjectKey } : {}),
-    });
-  } catch (err) {
-    if (unboundReservation && preAllocatedObjectKey) {
-      await metadataService
-        .releaseUploadReservation(preAllocatedObjectKey, unboundReservation)
-        .catch(() => {});
+    if (existingIssue) {
+      previousIssueMeta = await metadataService.getIssueMetadata(
+        existingIssue.id,
+        { env: appEnv }
+      );
+    } else {
+      await metadataService.cleanupExpiredUploads({
+        storageService,
+        userFilter: { role: req.user.role, id: req.user.id },
+        env: appEnv,
+      });
+
+      const maxUnbound = appEnv.MAX_UNBOUND_UPLOADS_PER_USER ?? 5;
+      preAllocatedObjectKey = `issues/${crypto.randomUUID()}.${ext}`;
+      const reserveResult = await metadataService.reserveUnboundUploadSlot(
+        preAllocatedObjectKey,
+        {
+          fileName: path.basename(preAllocatedObjectKey),
+          mimeType: req.file.mimetype,
+          size: req.file.size,
+          uploadedById: req.user.id,
+          uploadedByRole: req.user.role,
+        },
+        { env: appEnv, maxUnbound }
+      );
+
+      if (reserveResult.status === 'QUOTA_EXCEEDED') {
+        throw new ApiError(
+          429,
+          `Maximum of ${maxUnbound} unattached uploads reached. Remove or submit an existing upload before uploading another.`
+        );
+      }
+      if (reserveResult.status !== 'OK') {
+        throw new ApiError(409, 'Upload slot conflict; please retry');
+      }
+      unboundReservation = reserveResult.record;
     }
-    throw err;
-  }
 
-  const canonicalUrl =
-    buildCanonicalIssueImageUrl(uploaded.objectKey, appEnv) || uploaded.url;
-  const canonicalUploaded = {
-    ...uploaded,
-    url: canonicalUrl,
-  };
+    let uploaded;
+    try {
+      uploaded = await storageService.uploadIssueImage(req.file, {
+        env: appEnv,
+        ...(preAllocatedObjectKey ? { objectKey: preAllocatedObjectKey } : {}),
+      });
+    } catch (err) {
+      if (unboundReservation && preAllocatedObjectKey) {
+        await metadataService
+          .releaseUploadReservation(preAllocatedObjectKey, unboundReservation)
+          .catch(() => {});
+      }
+      throw err;
+    }
 
-  let uploadRecord;
-  try {
-    uploadRecord = await metadataService.recordUploadMetadata(
-      canonicalUploaded.objectKey,
+    const canonicalUrl =
+      buildCanonicalIssueImageUrl(uploaded.objectKey, appEnv) || uploaded.url;
+    const canonicalUploaded = {
+      ...uploaded,
+      url: canonicalUrl,
+    };
+
+    const previousImageMeta = previousIssueMeta?.image
+      ? { ...previousIssueMeta.image }
+      : null;
+    let uploadRecord;
+    let issueMetadataUpdated = false;
+    try {
+      uploadRecord = await metadataService.recordUploadMetadata(
+        canonicalUploaded.objectKey,
+        {
+          ...canonicalUploaded,
+          fileName: path.basename(canonicalUploaded.objectKey),
+          uploadedById: req.user.id,
+          uploadedByRole: req.user.role,
+          issueId: existingIssue ? existingIssue.id : null,
+          ...(unboundReservation
+            ? {
+                createdAt: unboundReservation.createdAt,
+                expiresAtMs: unboundReservation.expiresAtMs,
+              }
+            : {}),
+        },
+        { env: appEnv }
+      );
+
+      if (existingIssue) {
+        await metadataService.updateIssueMetadata(
+          existingIssue.id,
+          {
+            image: {
+              objectKey: canonicalUploaded.objectKey,
+              url: canonicalUrl,
+              mimeType: canonicalUploaded.mimeType,
+              size: canonicalUploaded.size,
+              storageProvider: canonicalUploaded.storageProvider,
+            },
+          },
+          { env: appEnv }
+        );
+        issueMetadataUpdated = true;
+        await metadataService.appendHistoryEvent(
+          existingIssue.id,
+          {
+            type: 'IMAGE_ATTACHED',
+            actorRole: req.user.role,
+            actorId: req.user.id,
+            message: 'Complaint image uploaded and attached',
+            details: {
+              objectKey: canonicalUploaded.objectKey,
+              storageProvider: canonicalUploaded.storageProvider,
+            },
+          },
+          { env: appEnv }
+        );
+      }
+    } catch (err) {
+      let metadataRestored = true;
+      if (existingIssue && issueMetadataUpdated) {
+        try {
+          if (
+            typeof metadataService.restoreIssueImageMetadataIfUnchanged ===
+            'function'
+          ) {
+            const casRes =
+              await metadataService.restoreIssueImageMetadataIfUnchanged(
+                existingIssue.id,
+                canonicalUploaded.objectKey,
+                previousImageMeta,
+                { env: appEnv }
+              );
+            if (!casRes.restored && casRes.reason !== 'CONFLICT') {
+              metadataRestored = false;
+            }
+          } else {
+            await metadataService.updateIssueMetadata(
+              existingIssue.id,
+              { image: previousImageMeta },
+              { env: appEnv }
+            );
+          }
+        } catch (restoreErr) {
+          metadataRestored = false;
+          logger.warn(
+            'Failed to restore previous complaint image metadata during rollback; keeping newly uploaded image intact',
+            {
+              issueId: existingIssue.id,
+              newObjectKey: canonicalUploaded.objectKey,
+              error: restoreErr?.message,
+            }
+          );
+        }
+      }
+
+      if (metadataRestored) {
+        let canDeleteNewObject = true;
+        if (issueMetadataUpdated) {
+          try {
+            const refCheck = await metadataService.isImageReferencedByAnyIssue(
+              canonicalUploaded.objectKey,
+              { env: appEnv }
+            );
+            if (refCheck.uncertain || refCheck.referenced) {
+              canDeleteNewObject = false;
+            }
+          } catch {
+            canDeleteNewObject = false;
+          }
+        }
+
+        if (canDeleteNewObject) {
+          let rollbackDeleted = false;
+          try {
+            await storageService.deleteIssueImage(canonicalUploaded.objectKey, {
+              storageProvider: canonicalUploaded.storageProvider,
+              env: appEnv,
+            });
+            rollbackDeleted = true;
+          } catch (cleanupErr) {
+            logger.warn(
+              'Failed to delete rolled-back image from Supabase Storage; keeping cleanup metadata for background retry',
+              {
+                objectKey: canonicalUploaded.objectKey,
+                error: cleanupErr?.message,
+              }
+            );
+          }
+
+          if (rollbackDeleted) {
+            if (uploadRecord) {
+              await metadataService
+                .finalizeDeleteUploadMetadata(
+                  canonicalUploaded.objectKey,
+                  uploadRecord,
+                  { env: appEnv }
+                )
+                .catch(() => {});
+            } else if (unboundReservation && preAllocatedObjectKey) {
+              await metadataService
+                .releaseUploadReservation(
+                  preAllocatedObjectKey,
+                  unboundReservation
+                )
+                .catch(() => {});
+            }
+          } else if (
+            existingIssue &&
+            uploadRecord &&
+            typeof metadataService.unbindUploadFromIssue === 'function'
+          ) {
+            const nowMs = Date.now();
+            await metadataService
+              .unbindUploadFromIssue(canonicalUploaded.objectKey, {
+                issueId: existingIssue.id,
+                nowMs,
+                expiresAtMs: nowMs,
+                includeUserQuotaIndex: false,
+                env: appEnv,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      throw err;
+    }
+
+    if (existingIssue && previousIssueMeta?.image?.objectKey) {
+      await cleanupSupersededImageSafely({
+        previousObjectKey: previousIssueMeta.image.objectKey,
+        previousStorageProvider: previousIssueMeta.image.storageProvider,
+        currentIssueId: existingIssue.id,
+        newObjectKey: canonicalUploaded.objectKey,
+        storageService,
+        metadataService,
+        appEnv,
+      });
+    }
+
+    return sendSuccess(
+      res,
+      201,
       {
         ...canonicalUploaded,
-        fileName: path.basename(canonicalUploaded.objectKey),
-        uploadedById: req.user.id,
-        uploadedByRole: req.user.role,
-        issueId: existingIssue ? existingIssue.id : null,
-        ...(unboundReservation
-          ? {
-              createdAt: unboundReservation.createdAt,
-              expiresAtMs: unboundReservation.expiresAtMs,
-            }
-          : {}),
+        attachedToIssueId: existingIssue ? existingIssue.id : null,
+        ...(uploadRecord?.expiresAt ? { expiresAt: uploadRecord.expiresAt } : {}),
+        persistenceNote:
+          'PostgreSQL Issue table has no image column; reference is persisted in the application metadata store when linked to an issue.',
       },
-      { env: appEnv }
+      'Issue image uploaded successfully'
     );
-
-    if (existingIssue) {
-      await metadataService.updateIssueMetadata(
-        existingIssue.id,
-        {
-          image: {
-            objectKey: canonicalUploaded.objectKey,
-            url: canonicalUrl,
-            mimeType: canonicalUploaded.mimeType,
-            size: canonicalUploaded.size,
-            storageProvider: canonicalUploaded.storageProvider,
-          },
-        },
-        { env: appEnv }
-      );
-      await metadataService.appendHistoryEvent(
-        existingIssue.id,
-        {
-          type: 'IMAGE_ATTACHED',
-          actorRole: req.user.role,
-          actorId: req.user.id,
-          message: 'Complaint image uploaded and attached',
-          details: {
-            objectKey: canonicalUploaded.objectKey,
-            storageProvider: canonicalUploaded.storageProvider,
-          },
-        },
-        { env: appEnv }
-      );
-    }
-  } catch (err) {
-    await storageService
-      .deleteIssueImage(canonicalUploaded.objectKey, {
-        storageProvider: canonicalUploaded.storageProvider,
-        env: appEnv,
-      })
-      .catch(() => {});
-    if (uploadRecord) {
+  } finally {
+    if (
+      existingIssue &&
+      imageLockToken &&
+      typeof metadataService.releaseIssueImageLock === 'function'
+    ) {
       await metadataService
-        .finalizeDeleteUploadMetadata(
-          canonicalUploaded.objectKey,
-          uploadRecord,
-          { env: appEnv }
-        )
-        .catch(() => {});
-    } else if (unboundReservation && preAllocatedObjectKey) {
-      await metadataService
-        .releaseUploadReservation(preAllocatedObjectKey, unboundReservation)
+        .releaseIssueImageLock(existingIssue.id, imageLockToken)
         .catch(() => {});
     }
-    throw err;
   }
-
-  if (existingIssue && previousIssueMeta?.image?.objectKey) {
-    await cleanupSupersededImageSafely({
-      previousObjectKey: previousIssueMeta.image.objectKey,
-      previousStorageProvider: previousIssueMeta.image.storageProvider,
-      currentIssueId: existingIssue.id,
-      newObjectKey: canonicalUploaded.objectKey,
-      storageService,
-      metadataService,
-      appEnv,
-    });
-  }
-
-  return sendSuccess(
-    res,
-    201,
-    {
-      ...canonicalUploaded,
-      attachedToIssueId: existingIssue ? existingIssue.id : null,
-      ...(uploadRecord?.expiresAt ? { expiresAt: uploadRecord.expiresAt } : {}),
-      persistenceNote:
-        'PostgreSQL Issue table has no image column; reference is persisted in the application metadata store when linked to an issue.',
-    },
-    'Issue image uploaded successfully'
-  );
 }
 
 async function assertCanAccessUploadedImage(
@@ -386,7 +554,7 @@ export async function getUploadedImage(req, res, next) {
   );
 
   const asset = await storageService.readIssueImage(fileName, {
-    storageProvider: uploadMeta.storageProvider,
+    storageProvider: resolveRecordStorageProvider(uploadMeta),
     env: appEnv,
   });
 
@@ -478,7 +646,7 @@ export async function deleteUploadedImage(req, res) {
 
   try {
     await storageService.deleteIssueImage(objectKey, {
-      storageProvider: claimResult.record.storageProvider,
+      storageProvider: resolveRecordStorageProvider(claimResult.record),
       env: appEnv,
     });
   } catch (err) {
@@ -488,7 +656,8 @@ export async function deleteUploadedImage(req, res) {
 
   await metadataService.finalizeDeleteUploadMetadata(
     objectKey,
-    claimResult.record
+    claimResult.record,
+    { env: appEnv }
   );
 
   return sendSuccess(

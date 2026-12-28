@@ -4,7 +4,7 @@ export const uploadPaths = {
       tags: ['Uploads'],
       summary: 'Upload complaint image',
       description:
-        'Accepts `multipart/form-data` with field `image` (JPEG, PNG, WEBP, GIF, max `MAX_UPLOAD_SIZE_MB`, default 5 MB). Records uploader ownership metadata and stores in Cloudflare R2 (when configured) or local fallback storage. Optional `issueId` attaches the uploaded image reference directly to an existing issue owned by the caller in the metadata store.',
+        'Accepts `multipart/form-data` with field `image` (JPEG, PNG, WEBP, GIF, max `MAX_UPLOAD_SIZE_MB`, default 5 MB). Records uploader ownership metadata and stores the file in the private Supabase Storage bucket under `issues/<uuid>.<ext>`. Optional `issueId` attaches the uploaded image reference directly to an existing issue owned by the caller in the metadata store.',
       security: [{ bearerAuth: [] }, { cookieAuth: [] }],
       requestBody: {
         required: true,
@@ -43,7 +43,7 @@ export const uploadPaths = {
       tags: ['Uploads'],
       summary: 'Stream complaint image (authorized users only)',
       description:
-        'Streams complaint images stored in private Cloudflare R2 (`GetObjectCommand`) or local storage. Requires authentication and verifies uploader ownership (for unattached previews) or role-based complaint access (for attached complaint images) before reading storage.',
+        'Streams complaint images stored in the private Supabase Storage bucket. Requires authentication and verifies uploader ownership (for unattached previews) or role-based complaint access (for attached complaint images) before reading storage. Legacy pre-Supabase image references return HTTP 410.',
       security: [{ bearerAuth: [] }, { cookieAuth: [] }],
       parameters: [
         {
@@ -59,13 +59,14 @@ export const uploadPaths = {
         401: { description: 'Unauthorized' },
         403: { description: 'Forbidden' },
         404: { description: 'Image not found' },
+        410: { description: 'Legacy pre-Supabase storage image unavailable' },
       },
     },
     delete: {
       tags: ['Uploads'],
       summary: 'Delete an unattached uploaded image (original uploader only)',
       description:
-        'Removes both the stored file/object (R2 or local) and its Redis metadata when the upload has not yet been attached to any complaint.',
+        'Removes both the stored object in Supabase Storage and its Redis metadata when the upload has not yet been attached to any complaint. Expired or unattached legacy records clean up Redis metadata safely without touching Supabase objects.',
       security: [{ bearerAuth: [] }, { cookieAuth: [] }],
       parameters: [
         {
