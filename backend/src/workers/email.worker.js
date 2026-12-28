@@ -1,8 +1,10 @@
-import { Worker } from 'bullmq';
+import { UnrecoverableError, Worker } from 'bullmq';
+import env from '../config/env.js';
 import { getBullMQConnectionOptions } from '../config/redis.js';
 import { QUEUE_NAMES } from '../utils/constants.js';
 import logger from '../utils/logger.js';
 import {
+  redactMailjetSecrets,
   sendAdminNoWorkerEmail,
   sendAdminWorkerRejectedEmail,
   sendWorkerAssignedEmail,
@@ -29,10 +31,12 @@ export async function processEmailJob(job, deps = {}) {
   }
 }
 
-export function startEmailWorker() {
+export function startEmailWorker(options = {}) {
+  const appEnv = options.env || env;
   const worker = new Worker(QUEUE_NAMES.EMAIL, (job) => processEmailJob(job), {
     connection: getBullMQConnectionOptions(),
-    concurrency: 5,
+    concurrency: options.concurrency ?? 5,
+    limiter: options.limiter || { max: 10, duration: 1000 },
   });
 
   worker.on('completed', (job) => {
@@ -43,7 +47,9 @@ export function startEmailWorker() {
     logger.error('Email job failed', {
       jobId: job?.id,
       name: job?.name,
-      error: err.message,
+      attemptsMade: job?.attemptsMade,
+      unrecoverable: err instanceof UnrecoverableError,
+      error: redactMailjetSecrets(err?.message || 'Unknown email error', appEnv),
     });
   });
 

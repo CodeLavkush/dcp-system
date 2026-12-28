@@ -1,5 +1,8 @@
 import app from './app.js';
-import env, { validateBackendApiStartupConfig } from './config/env.js';
+import env, {
+  validateBackendApiStartupConfig,
+  validateEmailStartupConfig,
+} from './config/env.js';
 import {
   connectRedis,
   disconnectRedis,
@@ -14,6 +17,7 @@ let server = null;
 
 async function bootstrap() {
   validateBackendApiStartupConfig(env);
+  validateEmailStartupConfig(env);
 
   if (!env.HAS_SUPABASE_CONFIG) {
     logger.warn(

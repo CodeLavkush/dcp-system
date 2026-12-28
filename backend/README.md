@@ -2,7 +2,7 @@
 
 ## Quick Start
 
-1. Configure environment variables (including `ADMIN_SECRET_CODE`, database/Redis credentials, and `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET` for Supabase Storage):
+1. Configure environment variables (including `ADMIN_SECRET_CODE`, database/Redis credentials, `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY`/`SUPABASE_STORAGE_BUCKET` for Supabase Storage, and `EMAIL_PROVIDER=json` for local dev or `EMAIL_PROVIDER=mailjet` as the sole production email provider with `MAILJET_API_KEY`/`MAILJET_SECRET_KEY`/`EMAIL_FROM`—see root `README.md` for Mailjet DNS/SPF/DKIM/DMARC and live inbox verification steps):
    ```bash
    cp .env.sample .env
    ```

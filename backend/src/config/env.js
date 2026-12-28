@@ -92,13 +92,25 @@ const envSchema = z.object({
   ),
   COOKIE_SECURE: z.preprocess(parseOptionalBoolean, z.boolean().optional()),
   CORS_ORIGIN: z.string().optional().default(''),
-  SMTP_HOST: z.string().default('smtp.gmail.com'),
-  SMTP_PORT: z.coerce.number().int().positive().default(465),
-  SMTP_SECURE: z.preprocess(parseOptionalBoolean, z.boolean().optional()),
-  SMTP_USER: z.string().optional().default(''),
-  SMTP_PASS: z.string().optional().default(''),
+  EMAIL_PROVIDER: z.string().optional().default(''),
+  MAILJET_API_KEY: z.string().optional().default(''),
+  MAILJET_SECRET_KEY: z.string().optional().default(''),
   EMAIL_FROM: z.string().optional().default(''),
-  EMAIL_TRANSPORT: z.enum(['smtp', 'json']).optional(),
+  EMAIL_FROM_NAME: z.string().optional().default(''),
+  EMAIL_REPLY_TO: z.string().optional().default(''),
+  MAILJET_TIMEOUT_MS: z.preprocess(
+    (val) => {
+      if (val === undefined || val === null) return undefined;
+      if (typeof val === 'string' && val.trim() === '') return undefined;
+      return val;
+    },
+    z.coerce
+      .number()
+      .int('MAILJET_TIMEOUT_MS must be an integer')
+      .min(1000, 'MAILJET_TIMEOUT_MS must be at least 1000 ms')
+      .max(60000, 'MAILJET_TIMEOUT_MS cannot exceed 60000 ms')
+      .default(10000)
+  ),
   ADMIN_EMAIL: z.string().email().optional().or(z.literal('')).default(''),
   SUPABASE_URL: z.string().optional().default(''),
   SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
@@ -222,11 +234,181 @@ export function assertValidAdminSecretConfig(sourceEnv = {}) {
   }
 }
 
+function hasHeaderControlChars(value) {
+  return /[\r\n\0]/.test(String(value ?? ''));
+}
+
+const DISALLOWED_MAILJET_SENDER_DOMAINS = new Set([
+  'dcp.local',
+  'localhost',
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.in',
+  'hotmail.com',
+  'outlook.com',
+  'live.com',
+  'your-domain.com',
+  'yourdomain.com',
+  'yourdomain.edu',
+  'your-email.com',
+]);
+
+export function isPlaceholderMailjetValue(value) {
+  const trimmed = String(value ?? '').trim();
+  const normalized = trimmed.toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  if (/^(.)\1{3,}$/.test(trimmed)) {
+    return true;
+  }
+  return (
+    normalized.includes('your_mailjet') ||
+    normalized.includes('your-mailjet') ||
+    normalized.includes('your_api_key') ||
+    normalized.includes('your_secret_key') ||
+    normalized.includes('<mailjet') ||
+    normalized.includes('<your') ||
+    normalized.includes('change-this') ||
+    normalized.includes('replace-with') ||
+    normalized === 'placeholder' ||
+    normalized === 'example-mailjet'
+  );
+}
+
+export function getMailjetSenderDomainError(email, label = 'EMAIL_FROM') {
+  const trimmed = String(email ?? '').trim();
+  if (!trimmed) {
+    return `${label} is required when EMAIL_PROVIDER=mailjet.`;
+  }
+  if (hasHeaderControlChars(email)) {
+    return `${label} cannot contain CR, LF, or null bytes.`;
+  }
+  if (!z.string().email().safeParse(trimmed).success) {
+    return `${label} must be a valid email address.`;
+  }
+  const atIdx = trimmed.lastIndexOf('@');
+  const domain = atIdx >= 0 ? trimmed.slice(atIdx + 1).toLowerCase() : '';
+  if (
+    !domain ||
+    DISALLOWED_MAILJET_SENDER_DOMAINS.has(domain) ||
+    domain.endsWith('.local') ||
+    domain.endsWith('.localhost') ||
+    domain.endsWith('.invalid')
+  ) {
+    return `${label} must use a verified custom domain (local or free-webmail domains such as ${domain || 'gmail.com'} are not supported with Mailjet).`;
+  }
+  return null;
+}
+
+export function assertValidMailjetEmailConfig(sourceEnv = {}) {
+  const apiKeyRaw = sourceEnv?.MAILJET_API_KEY ?? '';
+  const secretKeyRaw = sourceEnv?.MAILJET_SECRET_KEY ?? '';
+  const emailFromRaw = sourceEnv?.EMAIL_FROM ?? '';
+  const emailFromNameRaw = sourceEnv?.EMAIL_FROM_NAME ?? '';
+  const replyToRaw = sourceEnv?.EMAIL_REPLY_TO ?? '';
+
+  for (const [label, val] of [
+    ['MAILJET_API_KEY', apiKeyRaw],
+    ['MAILJET_SECRET_KEY', secretKeyRaw],
+    ['EMAIL_FROM', emailFromRaw],
+    ['EMAIL_FROM_NAME', emailFromNameRaw],
+    ['EMAIL_REPLY_TO', replyToRaw],
+  ]) {
+    if (hasHeaderControlChars(val)) {
+      throw new Error(`${label} cannot contain CR, LF, or null bytes.`);
+    }
+  }
+
+  const apiKey = String(apiKeyRaw).trim();
+  const secretKey = String(secretKeyRaw).trim();
+  const missing = [];
+  if (!apiKey) missing.push('MAILJET_API_KEY');
+  if (!secretKey) missing.push('MAILJET_SECRET_KEY');
+  if (missing.length > 0) {
+    throw new Error(
+      `Mailjet email configuration is incomplete; missing: ${missing.join(', ')}.`
+    );
+  }
+
+  if (
+    isPlaceholderMailjetValue(apiKey) ||
+    isPlaceholderMailjetValue(secretKey)
+  ) {
+    throw new Error(
+      'Mailjet credentials cannot use sample or placeholder values for MAILJET_API_KEY or MAILJET_SECRET_KEY.'
+    );
+  }
+
+  const senderError = getMailjetSenderDomainError(emailFromRaw, 'EMAIL_FROM');
+  if (senderError) {
+    throw new Error(senderError);
+  }
+
+  const replyTo = String(replyToRaw).trim();
+  if (replyTo) {
+    const replyToError = getMailjetSenderDomainError(replyTo, 'EMAIL_REPLY_TO');
+    if (replyToError && !z.string().email().safeParse(replyTo).success) {
+      throw new Error('EMAIL_REPLY_TO must be a valid email address.');
+    }
+    if (
+      replyTo.toLowerCase().endsWith('.local') ||
+      replyTo.toLowerCase().endsWith('.localhost') ||
+      replyTo.toLowerCase().endsWith('.invalid')
+    ) {
+      throw new Error(
+        'EMAIL_REPLY_TO cannot use a local/invalid domain when EMAIL_PROVIDER=mailjet.'
+      );
+    }
+  }
+
+  const timeoutMs = Number(sourceEnv?.MAILJET_TIMEOUT_MS ?? 10000);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
+    throw new Error(
+      'MAILJET_TIMEOUT_MS must be an integer between 1000 and 60000 ms.'
+    );
+  }
+
+  return true;
+}
+
+export function validateEmailStartupConfig(appEnv = env) {
+  const provider = String(appEnv?.EMAIL_PROVIDER ?? '')
+    .trim()
+    .toLowerCase();
+
+  if (provider !== 'json' && provider !== 'mailjet') {
+    throw new Error('EMAIL_PROVIDER must be "json" or "mailjet".');
+  }
+
+  if (appEnv?.NODE_ENV === 'production') {
+    if (!appEnv.HAS_EXPLICIT_EMAIL_PROVIDER || provider !== 'mailjet') {
+      throw new Error(
+        'Production requires explicit EMAIL_PROVIDER=mailjet (json mode is not allowed in production).'
+      );
+    }
+  }
+
+  if (provider === 'mailjet') {
+    assertValidMailjetEmailConfig(appEnv);
+  }
+}
+
+export function validateWorkerStartupConfig(appEnv = env) {
+  validateEmailStartupConfig(appEnv);
+}
+
 export function validateBackendApiStartupConfig(appEnv = env) {
   if (appEnv.NODE_ENV === 'production') {
     if (appEnv.IS_DEFAULT_JWT_SECRET) {
       throw new Error(
         'Refusing to start in production with a default/placeholder JWT_SECRET.'
+      );
+    }
+    if (appEnv.EMAIL_PROVIDER === 'json') {
+      throw new Error(
+        'EMAIL_PROVIDER=json is not allowed in production.'
       );
     }
     assertSafeProductionUrls(appEnv);
@@ -624,13 +806,86 @@ export function loadEnv(source = process.env) {
     nodeEnv: data.NODE_ENV,
   });
 
-  const hasSmtpConfig = Boolean(data.SMTP_USER && data.SMTP_PASS);
-  const emailTransport =
-    data.EMAIL_TRANSPORT ||
-    (data.NODE_ENV === 'test' || !hasSmtpConfig ? 'json' : 'smtp');
+  for (const [label, rawValue] of [
+    ['MAILJET_API_KEY', source?.MAILJET_API_KEY ?? data.MAILJET_API_KEY],
+    ['MAILJET_SECRET_KEY', source?.MAILJET_SECRET_KEY ?? data.MAILJET_SECRET_KEY],
+    ['EMAIL_FROM', source?.EMAIL_FROM ?? data.EMAIL_FROM],
+    ['EMAIL_FROM_NAME', source?.EMAIL_FROM_NAME ?? data.EMAIL_FROM_NAME],
+    ['EMAIL_REPLY_TO', source?.EMAIL_REPLY_TO ?? data.EMAIL_REPLY_TO],
+    ['ADMIN_EMAIL', source?.ADMIN_EMAIL ?? data.ADMIN_EMAIL],
+  ]) {
+    if (hasHeaderControlChars(rawValue)) {
+      throw new Error(
+        `Invalid environment configuration: ${label} cannot contain CR, LF, or null bytes.`
+      );
+    }
+  }
 
-  const smtpSecure =
-    data.SMTP_SECURE !== undefined ? data.SMTP_SECURE : data.SMTP_PORT === 465;
+  const rawProvider = data.EMAIL_PROVIDER.trim().toLowerCase();
+  if (rawProvider && rawProvider !== 'json' && rawProvider !== 'mailjet') {
+    throw new Error(
+      'Invalid environment configuration: EMAIL_PROVIDER must be "json" or "mailjet".'
+    );
+  }
+
+  const hasExplicitEmailProvider = Boolean(rawProvider);
+  const emailProvider =
+    rawProvider || (data.NODE_ENV === 'production' ? 'mailjet' : 'json');
+
+  const mailjetApiKey = data.MAILJET_API_KEY.trim();
+  const mailjetSecretKey = data.MAILJET_SECRET_KEY.trim();
+  const hasPartialMailjetCreds = Boolean(
+    (mailjetApiKey && !mailjetSecretKey) || (!mailjetApiKey && mailjetSecretKey)
+  );
+  if (hasPartialMailjetCreds) {
+    throw new Error(
+      'Mailjet email configuration is incomplete; both MAILJET_API_KEY and MAILJET_SECRET_KEY are required together.'
+    );
+  }
+
+  if (
+    isPlaceholderMailjetValue(mailjetApiKey) ||
+    isPlaceholderMailjetValue(mailjetSecretKey)
+  ) {
+    throw new Error(
+      'Mailjet credentials cannot use sample or placeholder values for MAILJET_API_KEY or MAILJET_SECRET_KEY.'
+    );
+  }
+
+  const rawEmailFrom = data.EMAIL_FROM.trim();
+  const emailFrom =
+    rawEmailFrom || (emailProvider === 'json' ? 'no-reply@dcp.local' : '');
+  if (rawEmailFrom && !z.string().email().safeParse(rawEmailFrom).success) {
+    throw new Error(
+      'Invalid environment configuration: EMAIL_FROM must be a valid email address.'
+    );
+  }
+
+  const emailFromName = data.EMAIL_FROM_NAME.trim() || 'DCP Portal';
+  if (emailFromName.length > 120) {
+    throw new Error(
+      'Invalid environment configuration: EMAIL_FROM_NAME cannot exceed 120 characters.'
+    );
+  }
+
+  const emailReplyTo = data.EMAIL_REPLY_TO.trim();
+  if (emailReplyTo && !z.string().email().safeParse(emailReplyTo).success) {
+    throw new Error(
+      'Invalid environment configuration: EMAIL_REPLY_TO must be a valid email address.'
+    );
+  }
+
+  const hasMailjetConfig = Boolean(mailjetApiKey && mailjetSecretKey);
+  if (emailProvider === 'mailjet' && hasMailjetConfig) {
+    assertValidMailjetEmailConfig({
+      MAILJET_API_KEY: mailjetApiKey,
+      MAILJET_SECRET_KEY: mailjetSecretKey,
+      EMAIL_FROM: emailFrom,
+      EMAIL_FROM_NAME: emailFromName,
+      EMAIL_REPLY_TO: emailReplyTo,
+      MAILJET_TIMEOUT_MS: data.MAILJET_TIMEOUT_MS,
+    });
+  }
 
   const runWorkersInProcess =
     data.RUN_WORKERS_IN_PROCESS !== undefined
@@ -675,9 +930,15 @@ export function loadEnv(source = process.env) {
     IS_DEFAULT_JWT_SECRET: isDefaultJwtSecret,
     SWAGGER_ACCESS: swaggerAccess,
     COOKIE_SECURE: cookieSecure,
-    SMTP_SECURE: smtpSecure,
-    EMAIL_FROM: data.EMAIL_FROM || data.SMTP_USER || 'no-reply@dcp.local',
-    EMAIL_TRANSPORT: emailTransport,
+    EMAIL_PROVIDER: emailProvider,
+    HAS_EXPLICIT_EMAIL_PROVIDER: hasExplicitEmailProvider,
+    HAS_MAILJET_CONFIG: hasMailjetConfig,
+    MAILJET_API_KEY: mailjetApiKey,
+    MAILJET_SECRET_KEY: mailjetSecretKey,
+    EMAIL_FROM: emailFrom,
+    EMAIL_FROM_NAME: emailFromName,
+    EMAIL_REPLY_TO: emailReplyTo,
+    MAILJET_TIMEOUT_MS: data.MAILJET_TIMEOUT_MS,
     SUPABASE_URL: supabaseUrl,
     SUPABASE_SERVICE_ROLE_KEY: supabaseServiceRoleKey,
     SUPABASE_STORAGE_BUCKET: supabaseStorageBucket,
