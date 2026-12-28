@@ -1,4 +1,4 @@
-import { Worker } from 'bullmq';
+import { UnrecoverableError, Worker } from 'bullmq';
 import env from '../config/env.js';
 import prismaClient from '../db/index.js';
 import { getBullMQConnectionOptions } from '../config/redis.js';
@@ -10,6 +10,7 @@ import {
   releaseEscalationClaim,
 } from '../services/issueMetadata.service.js';
 import {
+  redactMailjetSecrets,
   resolveAdminEmail,
   sendAdminEscalatedNoticeEmail,
   sendEscalationEmail,
@@ -111,7 +112,8 @@ export async function processEscalationJob(job, deps = {}) {
         } catch (adminNotifyErr) {
           logger.warn('Failed to send Stage 1 escalation copy to ADMIN_EMAIL', {
             issueId,
-            error: adminNotifyErr.message,
+            unrecoverable: adminNotifyErr instanceof UnrecoverableError,
+            error: redactMailjetSecrets(adminNotifyErr?.message, appEnv),
           });
         }
       }
@@ -139,13 +141,15 @@ export async function processEscalationJob(job, deps = {}) {
   }
 }
 
-export function startEscalationWorker() {
+export function startEscalationWorker(options = {}) {
+  const appEnv = options.env || env;
   const worker = new Worker(
     QUEUE_NAMES.ESCALATION,
     (job) => processEscalationJob(job),
     {
       connection: getBullMQConnectionOptions(),
-      concurrency: 5,
+      concurrency: options.concurrency ?? 5,
+      limiter: options.limiter || { max: 10, duration: 1000 },
     }
   );
 
@@ -158,7 +162,9 @@ export function startEscalationWorker() {
       jobId: job?.id,
       issueId: job?.data?.issueId,
       level: job?.data?.level,
-      error: err.message,
+      attemptsMade: job?.attemptsMade,
+      unrecoverable: err instanceof UnrecoverableError,
+      error: redactMailjetSecrets(err?.message || 'Unknown escalation error', appEnv),
     });
   });
 

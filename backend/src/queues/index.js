@@ -45,23 +45,29 @@ export function buildEscalationJobId(issueId, level) {
   return `escalate-${issueId}-${String(level).toLowerCase()}`;
 }
 
-export async function enqueueEmailJob(type, payload) {
+export async function enqueueEmailJob(type, payload, options = {}) {
   if (!isRedisReady()) {
     logger.warn('Skipping BullMQ email enqueue because Redis is not connected', {
       type,
       issueId: payload?.issueId,
+      reason: 'REDIS_UNAVAILABLE',
+      requiresManualNotificationRetry: true,
     });
     return null;
   }
 
   try {
     const queue = getEmailQueue();
-    const job = await queue.add(type, { type, payload });
+    const jobOptions = options?.jobId ? { jobId: String(options.jobId) } : undefined;
+    const job = await queue.add(type, { type, payload }, jobOptions);
     return job.id;
   } catch (err) {
     logger.error('Failed to enqueue email job', {
       type,
-      error: err.message,
+      issueId: payload?.issueId,
+      reason: 'QUEUE_ADD_ERROR',
+      requiresManualNotificationRetry: true,
+      error: err?.message,
     });
     return null;
   }

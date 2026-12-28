@@ -10,6 +10,8 @@ services:
       SUPABASE_URL: ''
       SUPABASE_SERVICE_ROLE_KEY: ''
       SUPABASE_STORAGE_BUCKET: ''
+      MAILJET_API_KEY: ''
+      MAILJET_SECRET_KEY: ''
     ports:
       - '127.0.0.1:5432:5432'
     volumes:
@@ -35,6 +37,8 @@ services:
       SUPABASE_URL: ''
       SUPABASE_SERVICE_ROLE_KEY: ''
       SUPABASE_STORAGE_BUCKET: ''
+      MAILJET_API_KEY: ''
+      MAILJET_SECRET_KEY: ''
     command:
       - sh
       - -c
@@ -70,6 +74,8 @@ services:
       SUPABASE_URL: ''
       SUPABASE_SERVICE_ROLE_KEY: ''
       SUPABASE_STORAGE_BUCKET: ''
+      MAILJET_API_KEY: ''
+      MAILJET_SECRET_KEY: ''
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
+import { UnrecoverableError } from 'bullmq';
 import * as issueMetadata from '../src/services/issueMetadata.service.js';
 import { processEmailJob } from '../src/workers/email.worker.js';
 import { processEscalationJob } from '../src/workers/escalation.worker.js';
@@ -124,7 +125,7 @@ describe('Escalation & Email Background Worker Logic', () => {
     const flakySend = async (level, recipientEmail) => {
       attempts += 1;
       if (attempts === 1) {
-        throw new Error('Temporary SMTP failure');
+        throw new Error('Temporary Mailjet API failure');
       }
       sentEmails.push({ level, recipientEmail });
     };
@@ -139,7 +140,7 @@ describe('Escalation & Email Background Worker Logic', () => {
             sendEscalationEmail: flakySend,
           }
         ),
-      /Temporary SMTP failure/
+      /Temporary Mailjet API failure/
     );
 
     const retryResult = await processEscalationJob(
@@ -258,5 +259,39 @@ describe('Escalation & Email Background Worker Logic', () => {
     assert.equal(adminNotices.length, 1);
     assert.equal(adminNotices[0].level, 'MIDDLE');
     assert.equal(Number(adminNotices[0].duration), 86400);
+  });
+
+  it('propagates UnrecoverableError without false completion claim while releasing lock', async () => {
+    const permFailSend = async () => {
+      throw new UnrecoverableError('Mailjet HTTP 403 unverified sender domain');
+    };
+
+    await assert.rejects(
+      () =>
+        processEscalationJob(
+          { id: 'job-unrec', data: { issueId: issue.id, level: 'MIDDLE' } },
+          {
+            prisma: mockPrisma,
+            metadataService: issueMetadata,
+            sendEscalationEmail: permFailSend,
+          }
+        ),
+      (err) => err instanceof UnrecoverableError
+    );
+
+    // Confirm Redis lock was released (next valid attempt can claim cleanly after sender fix)
+    let sentAfterFix = 0;
+    const recovered = await processEscalationJob(
+      { id: 'job-unrec-2', data: { issueId: issue.id, level: 'MIDDLE' } },
+      {
+        prisma: mockPrisma,
+        metadataService: issueMetadata,
+        sendEscalationEmail: async () => {
+          sentAfterFix += 1;
+        },
+      }
+    );
+    assert.equal(recovered.sent, true);
+    assert.equal(sentAfterFix, 1);
   });
 });
