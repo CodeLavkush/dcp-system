@@ -4,17 +4,18 @@ import { defineConfig, loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const apiTarget = (env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
+  const backendUrl = (env.VITE_BACKEND_URL || 'http://localhost:5000').replace(/\/+$/, '');
+  const apiBasePath = (env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '') || '/api/v1';
 
   return {
     plugins: [react(), tailwindcss()],
     server: {
       port: 5173,
       proxy: {
-        '/api': {
-          target: apiTarget,
+        [apiBasePath]: {
+          target: backendUrl,
           changeOrigin: true,
-          secure: apiTarget.startsWith('https://'),
+          secure: backendUrl.startsWith('https://'),
         },
       },
     },
