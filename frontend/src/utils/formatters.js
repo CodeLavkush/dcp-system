@@ -9,19 +9,22 @@ export function formatRoomLabel(room) {
 export function formatDurationSeconds(seconds) {
   const num = Number(seconds);
   if (!Number.isFinite(num) || num <= 0) return 'Not set';
-  if (num % 86400 === 0) {
-    const days = num / 86400;
-    return `${days}d (${num}s)`;
-  }
-  if (num % 3600 === 0) {
-    const hours = num / 3600;
-    return `${hours}h (${num}s)`;
-  }
-  if (num % 60 === 0) {
-    const mins = num / 60;
-    return `${mins}m (${num}s)`;
-  }
-  return `${num}s`;
+
+  const total = Math.floor(num);
+  if (total <= 0) return 'Not set';
+
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0) parts.push(`${mins}m`);
+  if (secs > 0) parts.push(`${secs}s`);
+
+  return parts.join(' ');
 }
 
 export function formatCountdown(totalSeconds) {
