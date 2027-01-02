@@ -227,6 +227,11 @@ export default function IssueDetailModal({
                     escalation={issue.escalation}
                     viewerRole={viewerRole}
                   />
+                  {issue.workType && (
+                    <span className="inline-flex items-center rounded-full border border-[#E9D9CA]/30 bg-[#36455E] px-3 py-0.5 text-[11px] font-bold text-[#E9D9CA]">
+                      Work Type: {issue.workType}
+                    </span>
+                  )}
                 </div>
               </div>
 

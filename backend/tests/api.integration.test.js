@@ -178,6 +178,8 @@ function createTestServices(mockPrisma, spyQueues, overrides = {}) {
       getCurrentUser: (user) => authService.getCurrentUser(user, deps),
     },
     issue: {
+      listAvailableWorkTypes: (callDeps = {}) =>
+        issueService.listAvailableWorkTypes({ ...deps, ...callDeps }),
       listRooms: (q, callDeps = {}) =>
         issueService.listRooms(q, { ...deps, ...callDeps }),
       getRoomWorkers: (roomId, optionsOrDeps, callDeps = {}) =>
@@ -266,8 +268,16 @@ function createTestServices(mockPrisma, spyQueues, overrides = {}) {
         }),
     },
     admin: {
-      listAdminWorkers: () => adminService.listAdminWorkers(deps),
-      createWorker: (p) => adminService.createWorker(p, deps),
+      listAdminWorkTypes: (callDeps = {}) =>
+        adminService.listAdminWorkTypes({ ...deps, ...callDeps }),
+      createAdminWorkType: (p, callDeps = {}) =>
+        adminService.createAdminWorkType(p, { ...deps, ...callDeps }),
+      deleteAdminWorkType: (wtId, callDeps = {}) =>
+        adminService.deleteAdminWorkType(wtId, { ...deps, ...callDeps }),
+      listAdminWorkers: (callDeps = {}) =>
+        adminService.listAdminWorkers({ ...deps, ...callDeps }),
+      createWorker: (p, callDeps = {}) =>
+        adminService.createWorker(p, { ...deps, ...callDeps }),
       updateWorker: (wId, p, callDeps = {}) =>
         adminService.updateWorker(wId, p, { ...deps, ...callDeps }),
       deleteWorker: (wId, callDeps = {}) =>
@@ -7476,5 +7486,129 @@ describe('DCP Backend API Integration Tests', () => {
       ).status,
       401
     );
+  });
+
+  it('supports Admin work type creation, worker work-type checkboxes, and automatic student routing by workType or "Others" to Admin', async () => {
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/admin/login')
+      .send({ secretCode: adminSecret });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.body.data.accessToken;
+
+    // 1. Default "Others" work type is present out of the box and cannot be deleted
+    const initialWt = await request(app)
+      .get('/api/v1/admin/work-types')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(initialWt.status, 200);
+    assert.ok(initialWt.body.data.workTypes.some((w) => w.name === 'Others' && w.isDefault));
+
+    const delDefaultRes = await request(app)
+      .delete('/api/v1/admin/work-types/others')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(delDefaultRes.status, 400);
+
+    // 2. Admin creates custom work types
+    const liftWt = await request(app)
+      .post('/api/v1/admin/work-types')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Lift Fixing' });
+    assert.equal(liftWt.status, 201);
+    const liftWtId = liftWt.body.data.workType.id;
+
+    const tapWt = await request(app)
+      .post('/api/v1/admin/work-types')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Water Tap Fixing' });
+    assert.equal(tapWt.status, 201);
+
+    // 3. Admin creates workers with roles and checked workTypes
+    const liftWorkerRes = await request(app)
+      .post('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Vikram',
+        lastName: 'Mehta',
+        email: 'vikram.lift@college.edu',
+        password: 'WorkerPass123!',
+        role: 'TECHNICIAN',
+        workTypes: ['Lift Fixing'],
+      });
+    assert.equal(liftWorkerRes.status, 201);
+    assert.deepEqual(liftWorkerRes.body.data.worker.workTypes, ['Lift Fixing']);
+    const liftWorkerId = liftWorkerRes.body.data.worker.id;
+
+    const roomRes = await request(app)
+      .post('/api/v1/admin/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        roomNo: 501,
+        roomType: 'OFFICE',
+        floorNo: 5,
+        buildingType: 'NEW',
+        workerIds: [liftWorkerId],
+      });
+    assert.equal(roomRes.status, 201);
+    const roomId = roomRes.body.data.room.id;
+
+    // 4. Student registers, fetches work types, and submits by workType without selecting worker
+    const studentReg = await request(app)
+      .post('/api/v1/auth/student/register')
+      .send({
+        firstName: 'Neha',
+        lastName: 'Kulkarni',
+        email: 'neha.wt@college.edu',
+        password: 'Password123!',
+      });
+    assert.equal(studentReg.status, 201);
+    const studentToken = studentReg.body.data.accessToken;
+
+    const studentWt = await request(app)
+      .get('/api/v1/work-types')
+      .set('Authorization', `Bearer ${studentToken}`);
+    assert.equal(studentWt.status, 200);
+    assert.ok(studentWt.body.data.workTypes.some((w) => w.name === 'Lift Fixing'));
+    assert.ok(studentWt.body.data.workTypes.some((w) => w.name === 'Others'));
+
+    // Specific work type -> auto-routes to matching worker
+    const autoIssueRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workType: 'Lift Fixing',
+        title: 'East wing lift stuck on 3rd floor',
+      });
+    assert.equal(autoIssueRes.status, 201);
+    assert.equal(autoIssueRes.body.data.routedTo, 'WORKER');
+    assert.equal(autoIssueRes.body.data.workerId, liftWorkerId);
+    assert.equal(autoIssueRes.body.data.workType, 'Lift Fixing');
+
+    // "Others" work type -> routes directly to Admin even when room has workers
+    const othersIssueRes = await request(app)
+      .post('/api/v1/issues')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        roomId,
+        workType: 'Others',
+        title: 'Unusual noise in corridor',
+      });
+    assert.equal(othersIssueRes.status, 201);
+    assert.equal(othersIssueRes.body.data.routedTo, 'ADMIN');
+    assert.equal(othersIssueRes.body.data.workerId, null);
+    assert.equal(othersIssueRes.body.data.workType, 'Others');
+
+    // Deleting a work type cleans up worker assignments
+    const delWtRes = await request(app)
+      .delete(`/api/v1/admin/work-types/${liftWtId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(delWtRes.status, 200);
+
+    const workersAfterDel = await request(app)
+      .get('/api/v1/admin/workers')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const vikramAfter = workersAfterDel.body.data.workers.find(
+      (w) => w.id === liftWorkerId
+    );
+    assert.deepEqual(vikramAfter.workTypes, []);
   });
 });

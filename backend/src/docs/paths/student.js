@@ -7,6 +7,17 @@ const uuidParam = (name, description) => ({
 });
 
 export const studentPaths = {
+  '/api/v1/work-types': {
+    get: {
+      tags: ['Student'],
+      summary: 'Get available work types (including default "Others")',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      responses: {
+        200: { description: 'List of available work types' },
+        401: { description: 'Unauthorized' },
+      },
+    },
+  },
   '/api/v1/rooms': {
     get: {
       tags: ['Student'],

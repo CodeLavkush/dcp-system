@@ -13,12 +13,14 @@ import {
   adminResolveIssueSchema,
   createRoomSchema,
   createWorkerSchema,
+  createWorkTypeSchema,
   listAdminIssuesQuerySchema,
   updateEscalationConfigSchema,
   updateRoomSchema,
   updateRoomWorkersSchema,
   updateWorkerSchema,
   workerIdParamSchema,
+  workTypeIdParamSchema,
 } from '../validators/admin.validator.js';
 
 export function createAdminRouter(rateLimiters = createRateLimiters()) {
@@ -61,6 +63,21 @@ router.delete(
   '/issues/:issueId',
   validate({ params: issueIdParamSchema }),
   adminController.deleteIssue
+);
+
+// Work Types Management
+router.get('/work-types', adminController.listWorkTypes);
+
+router.post(
+  '/work-types',
+  validate({ body: createWorkTypeSchema }),
+  adminController.createWorkType
+);
+
+router.delete(
+  '/work-types/:workTypeId',
+  validate({ params: workTypeIdParamSchema }),
+  adminController.deleteWorkType
 );
 
 // Workers Management

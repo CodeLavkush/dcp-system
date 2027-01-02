@@ -19,6 +19,15 @@ const UNBOUND_EXPIRES_KEY = 'dcp:uploads:unbound:expires';
 const UNBOUND_USER_PREFIX = 'dcp:uploads:unbound:user:';
 const userUnboundKey = (role, userId) => `${UNBOUND_USER_PREFIX}${role}:${userId}`;
 
+const WORK_TYPES_KEY = 'dcp:work-types';
+const workerWorkTypesKey = (workerId) => `dcp:worker:${workerId}:workTypes`;
+export const DEFAULT_WORK_TYPE = Object.freeze({
+  id: 'others',
+  name: 'Others',
+  isDefault: true,
+  createdAt: null,
+});
+
 // Fallback in-memory stores for unit/integration tests or non-production environments.
 const sharedMemoryMeta = new Map();
 const sharedMemoryHistory = new Map();
@@ -26,6 +35,8 @@ const sharedMemoryEscalationLocks = new Set();
 const sharedMemoryImageLocks = new Map();
 const sharedMemoryUploads = new Map();
 const sharedMemoryUploadRefs = new Map();
+const sharedMemoryWorkTypes = new Map();
+const sharedMemoryWorkerWorkTypes = new Map();
 
 const ATOMIC_RESERVE_UNBOUND_UPLOAD_LUA = `
 local active = redis.call('ZCOUNT', KEYS[1], '(' .. ARGV[1], '+inf')
@@ -248,6 +259,7 @@ return encoded
 function defaultMetadata() {
   return {
     workflowState: null,
+    workType: null,
     image: null,
     rejectionReason: null,
     rejectedByWorkerId: null,
@@ -343,6 +355,12 @@ export function createMetadataService(defaultOptions = {}) {
   const memoryUploadRefs =
     defaultOptions.memoryUploadRefs ||
     (hasCustomDeps ? new Map() : sharedMemoryUploadRefs);
+  const memoryWorkTypes =
+    defaultOptions.memoryWorkTypes ||
+    (hasCustomDeps ? new Map() : sharedMemoryWorkTypes);
+  const memoryWorkerWorkTypes =
+    defaultOptions.memoryWorkerWorkTypes ||
+    (hasCustomDeps ? new Map() : sharedMemoryWorkerWorkTypes);
 
   const getRedis = defaultOptions.getRedis || getRedisClient;
   const checkRedisReady = defaultOptions.checkRedisReady || isRedisReady;
@@ -626,6 +644,220 @@ export function createMetadataService(defaultOptions = {}) {
     memoryImageLocks.clear();
     memoryUploads.clear();
     memoryUploadRefs.clear();
+    memoryWorkTypes.clear();
+    memoryWorkerWorkTypes.clear();
+  }
+
+  async function readCustomWorkTypes(options = {}) {
+    if (checkRedisReady()) {
+      try {
+        const raw = await getRedis().get(WORK_TYPES_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            return parsed;
+          }
+        }
+        return [];
+      } catch (err) {
+        if (isProductionMode(options)) {
+          throw new ApiError(503, 'Work type storage is temporarily unavailable');
+        }
+        logger.warn('Redis readCustomWorkTypes failed; using memory fallback', {
+          error: err.message,
+        });
+      }
+    } else if (isProductionMode(options)) {
+      throw new ApiError(503, 'Work type storage is temporarily unavailable');
+    }
+
+    return Array.from(memoryWorkTypes.values());
+  }
+
+  async function writeCustomWorkTypes(list, options = {}) {
+    memoryWorkTypes.clear();
+    for (const item of list) {
+      memoryWorkTypes.set(item.id, item);
+    }
+
+    if (checkRedisReady()) {
+      try {
+        await getRedis().set(WORK_TYPES_KEY, JSON.stringify(list));
+      } catch (err) {
+        if (isProductionMode(options)) {
+          throw new ApiError(503, 'Work type storage is temporarily unavailable');
+        }
+        logger.warn('Redis writeCustomWorkTypes failed; retained in memory', {
+          error: err.message,
+        });
+      }
+    } else if (isProductionMode(options)) {
+      throw new ApiError(503, 'Work type storage is temporarily unavailable');
+    }
+  }
+
+  async function listWorkTypes(options = {}) {
+    const custom = await readCustomWorkTypes(options);
+    const sortedCustom = [...custom].sort((a, b) =>
+      String(a.name).localeCompare(String(b.name))
+    );
+    return [...sortedCustom, { ...DEFAULT_WORK_TYPE }];
+  }
+
+  async function addWorkType(payload, options = {}) {
+    const trimmedName = String(payload?.name ?? '').trim();
+    if (!trimmedName) {
+      throw new ApiError(400, 'Work type name is required');
+    }
+    if (trimmedName.toLowerCase() === 'others' || trimmedName.toLowerCase() === 'other') {
+      throw new ApiError(409, '"Others" is already built in as the default work type');
+    }
+
+    const custom = await readCustomWorkTypes(options);
+    if (
+      custom.some(
+        (item) => item.name.toLowerCase() === trimmedName.toLowerCase()
+      )
+    ) {
+      throw new ApiError(409, `Work type "${trimmedName}" already exists`);
+    }
+
+    const entry = {
+      id: crypto.randomUUID(),
+      name: trimmedName,
+      isDefault: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    await writeCustomWorkTypes([...custom, entry], options);
+    return entry;
+  }
+
+  async function removeWorkType(workTypeId, options = {}) {
+    if (String(workTypeId).toLowerCase() === DEFAULT_WORK_TYPE.id) {
+      throw new ApiError(400, 'Default work type "Others" cannot be deleted');
+    }
+
+    const custom = await readCustomWorkTypes(options);
+    const target = custom.find((item) => item.id === workTypeId);
+    if (!target) {
+      throw new ApiError(404, 'Work type not found');
+    }
+
+    const remaining = custom.filter((item) => item.id !== workTypeId);
+    await writeCustomWorkTypes(remaining, options);
+    return target;
+  }
+
+  async function getWorkerWorkTypes(workerId, options = {}) {
+    if (!workerId) return [];
+    if (checkRedisReady()) {
+      try {
+        const raw = await getRedis().get(workerWorkTypesKey(workerId));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        }
+        return [];
+      } catch (err) {
+        if (isProductionMode(options)) {
+          throw new ApiError(503, 'Worker metadata storage is temporarily unavailable');
+        }
+        logger.warn('Redis getWorkerWorkTypes failed; using memory fallback', {
+          workerId,
+          error: err.message,
+        });
+      }
+    } else if (isProductionMode(options)) {
+      throw new ApiError(503, 'Worker metadata storage is temporarily unavailable');
+    }
+
+    return memoryWorkerWorkTypes.get(workerId) || [];
+  }
+
+  async function getManyWorkerWorkTypes(workerIds = [], options = {}) {
+    const map = new Map();
+    if (!Array.isArray(workerIds) || workerIds.length === 0) {
+      return map;
+    }
+
+    if (checkRedisReady()) {
+      try {
+        const keys = workerIds.map((id) => workerWorkTypesKey(id));
+        const values = await getRedis().mGet(keys);
+        workerIds.forEach((id, idx) => {
+          if (values[idx]) {
+            const parsed = JSON.parse(values[idx]);
+            map.set(id, Array.isArray(parsed) ? parsed : []);
+          } else {
+            map.set(id, memoryWorkerWorkTypes.get(id) || []);
+          }
+        });
+        return map;
+      } catch (err) {
+        if (isProductionMode(options)) {
+          throw new ApiError(503, 'Worker metadata storage is temporarily unavailable');
+        }
+        logger.warn('Redis getManyWorkerWorkTypes failed; using memory fallback', {
+          error: err.message,
+        });
+      }
+    } else if (isProductionMode(options)) {
+      throw new ApiError(503, 'Worker metadata storage is temporarily unavailable');
+    }
+
+    for (const id of workerIds) {
+      map.set(id, memoryWorkerWorkTypes.get(id) || []);
+    }
+    return map;
+  }
+
+  async function setWorkerWorkTypes(workerId, workTypes = [], options = {}) {
+    const normalized = [
+      ...new Set(
+        (Array.isArray(workTypes) ? workTypes : [])
+          .map((wt) => String(wt || '').trim())
+          .filter(Boolean)
+      ),
+    ];
+
+    memoryWorkerWorkTypes.set(workerId, normalized);
+
+    if (checkRedisReady()) {
+      try {
+        await getRedis().set(
+          workerWorkTypesKey(workerId),
+          JSON.stringify(normalized)
+        );
+      } catch (err) {
+        if (isProductionMode(options)) {
+          throw new ApiError(503, 'Worker metadata storage is temporarily unavailable');
+        }
+        logger.warn('Redis setWorkerWorkTypes failed; retained in memory', {
+          workerId,
+          error: err.message,
+        });
+      }
+    } else if (isProductionMode(options)) {
+      throw new ApiError(503, 'Worker metadata storage is temporarily unavailable');
+    }
+
+    return normalized;
+  }
+
+  async function deleteWorkerWorkTypes(workerId, options = {}) {
+    memoryWorkerWorkTypes.delete(workerId);
+
+    if (checkRedisReady()) {
+      try {
+        await getRedis().del(workerWorkTypesKey(workerId));
+      } catch (err) {
+        logger.warn('Redis deleteWorkerWorkTypes failed', {
+          workerId,
+          error: err.message,
+        });
+      }
+    }
   }
 
   async function acquireIssueImageLock(issueId, options = {}) {
@@ -1677,6 +1909,13 @@ export function createMetadataService(defaultOptions = {}) {
     finalizeDeleteUploadMetadata,
     isImageReferencedByAnyIssue,
     cleanupExpiredUploads,
+    listWorkTypes,
+    addWorkType,
+    removeWorkType,
+    getWorkerWorkTypes,
+    getManyWorkerWorkTypes,
+    setWorkerWorkTypes,
+    deleteWorkerWorkTypes,
   };
 }
 
@@ -1723,3 +1962,12 @@ export const isImageReferencedByAnyIssue =
   defaultMetadataService.isImageReferencedByAnyIssue;
 export const cleanupExpiredUploads =
   defaultMetadataService.cleanupExpiredUploads;
+export const listWorkTypes = defaultMetadataService.listWorkTypes;
+export const addWorkType = defaultMetadataService.addWorkType;
+export const removeWorkType = defaultMetadataService.removeWorkType;
+export const getWorkerWorkTypes = defaultMetadataService.getWorkerWorkTypes;
+export const getManyWorkerWorkTypes =
+  defaultMetadataService.getManyWorkerWorkTypes;
+export const setWorkerWorkTypes = defaultMetadataService.setWorkerWorkTypes;
+export const deleteWorkerWorkTypes =
+  defaultMetadataService.deleteWorkerWorkTypes;

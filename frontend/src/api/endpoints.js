@@ -24,6 +24,7 @@ export const authApi = {
 
 export const studentApi = {
   getDashboard: () => unwrap(apiClient.get('/issues/my/dashboard')),
+  listWorkTypes: () => unwrap(apiClient.get('/work-types')),
   listRooms: (params = {}) => unwrap(apiClient.get('/rooms', { params })),
   getRoomWorkers: (roomId) =>
     unwrap(apiClient.get(`/rooms/${roomId}/workers`)),
@@ -62,6 +63,11 @@ export const adminApi = {
   rejectIssue: (issueId, payload) =>
     unwrap(apiClient.patch(`/admin/issues/${issueId}/reject`, payload)),
   deleteIssue: (issueId) => unwrap(apiClient.delete(`/admin/issues/${issueId}`)),
+  listWorkTypes: () => unwrap(apiClient.get('/admin/work-types')),
+  createWorkType: (payload) =>
+    unwrap(apiClient.post('/admin/work-types', payload)),
+  deleteWorkType: (workTypeId) =>
+    unwrap(apiClient.delete(`/admin/work-types/${workTypeId}`)),
   listWorkers: () => unwrap(apiClient.get('/admin/workers')),
   createWorker: (payload) => unwrap(apiClient.post('/admin/workers', payload)),
   updateWorker: (workerId, payload) =>

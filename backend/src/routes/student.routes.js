@@ -18,6 +18,13 @@ export function createStudentRouter(rateLimiters = createRateLimiters()) {
   router.use(authenticate);
 
   router.get(
+    '/work-types',
+    rateLimiters.generalApi,
+    requireRole(USER_ROLES.STUDENT, USER_ROLES.WORKER, USER_ROLES.ADMIN),
+    studentController.listWorkTypes
+  );
+
+  router.get(
     '/rooms',
     rateLimiters.generalApi,
     requireRole(USER_ROLES.STUDENT, USER_ROLES.ADMIN),

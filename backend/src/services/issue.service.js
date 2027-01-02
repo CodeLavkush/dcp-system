@@ -27,7 +27,9 @@ import {
   getIssueHistory,
   getIssueMetadata,
   getManyIssueMetadata,
+  getManyWorkerWorkTypes,
   getUploadMetadata,
+  listWorkTypes,
   recordUploadMetadata,
   unbindUploadFromIssue,
   updateIssueMetadata,
@@ -56,7 +58,9 @@ function getIssueDependencies(deps = {}) {
       getIssueHistory,
       getIssueMetadata,
       getManyIssueMetadata,
+      getManyWorkerWorkTypes,
       getUploadMetadata,
+      listWorkTypes,
       recordUploadMetadata,
       unbindUploadFromIssue,
       updateIssueMetadata,
@@ -441,6 +445,12 @@ export async function getRoomWorkers(roomId, optionsOrDeps = {}, deps = {}) {
   };
 }
 
+export async function listAvailableWorkTypes(deps = {}) {
+  const { metadata } = getIssueDependencies(deps);
+  const workTypes = await metadata.listWorkTypes({ env: deps.env });
+  return { workTypes };
+}
+
 export async function createStudentIssue(studentId, payload, deps = {}) {
   const { db, metadata, queues } = getIssueDependencies(deps);
   const appEnv = deps.env || env;
@@ -508,25 +518,71 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
       : [];
 
   let selectedWorker = null;
+  const requestedWorkType = payload.workType
+    ? String(payload.workType).trim()
+    : null;
+  let resolvedWorkType = requestedWorkType;
 
-  if (availableWorkers.length > 0) {
-    if (!payload.workerId) {
+  if (payload.workerId) {
+    if (availableWorkers.length > 0) {
+      selectedWorker = availableWorkers.find((w) => w.id === payload.workerId);
+      if (!selectedWorker) {
+        throw new ApiError(
+          400,
+          'Selected worker is not assigned to the selected room'
+        );
+      }
+    } else {
       throw new ApiError(
         400,
-        'workerId is required because workers are available for the selected room'
+        'No workers are available for the selected room; omit workerId to route directly to Admin'
       );
     }
-    selectedWorker = availableWorkers.find((w) => w.id === payload.workerId);
-    if (!selectedWorker) {
-      throw new ApiError(
-        400,
-        'Selected worker is not assigned to the selected room'
-      );
+  } else if (requestedWorkType) {
+    if (requestedWorkType.toLowerCase() === 'others') {
+      resolvedWorkType = 'Others';
+      selectedWorker = null;
+    } else {
+      const targetLower = requestedWorkType.toLowerCase();
+      const getWorkTypesMap =
+        metadata.getManyWorkerWorkTypes || (async () => new Map());
+
+      if (availableWorkers.length > 0) {
+        const roomMap = await getWorkTypesMap(
+          availableWorkers.map((w) => w.id),
+          { env: appEnv }
+        );
+        selectedWorker =
+          availableWorkers.find((w) =>
+            (roomMap.get(w.id) || []).some(
+              (wt) => wt.toLowerCase() === targetLower
+            )
+          ) || null;
+      }
+
+      if (!selectedWorker) {
+        const allWorkers = await db.worker.findMany({
+          select: WORKER_SAFE_SELECT,
+          orderBy: [{ first_name: 'asc' }, { last_name: 'asc' }],
+        });
+        if (allWorkers.length > 0) {
+          const allMap = await getWorkTypesMap(
+            allWorkers.map((w) => w.id),
+            { env: appEnv }
+          );
+          selectedWorker =
+            allWorkers.find((w) =>
+              (allMap.get(w.id) || []).some(
+                (wt) => wt.toLowerCase() === targetLower
+              )
+            ) || null;
+        }
+      }
     }
-  } else if (payload.workerId) {
+  } else if (availableWorkers.length > 0) {
     throw new ApiError(
       400,
-      'No workers are available for the selected room; omit workerId to route directly to Admin'
+      'workType or workerId is required when workers are available for the selected room'
     );
   }
 
@@ -621,6 +677,7 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
       createdIssue.id,
       {
         workflowState: initialWorkflowState,
+        workType: resolvedWorkType,
         image: imageMeta,
         timer: timerMeta,
       },
@@ -634,11 +691,14 @@ export async function createStudentIssue(studentId, payload, deps = {}) {
         actorRole: USER_ROLES.STUDENT,
         actorId: studentId,
         message: selectedWorker
-          ? `Complaint submitted and assigned to worker ${selectedWorker.first_name} ${selectedWorker.last_name}`
-          : 'Complaint submitted with no available worker; routed directly to Admin',
+          ? `Complaint submitted${resolvedWorkType ? ` (${resolvedWorkType})` : ''} and assigned to worker ${selectedWorker.first_name} ${selectedWorker.last_name}`
+          : resolvedWorkType === 'Others'
+            ? 'Complaint submitted under "Others" work type; routed directly to Admin'
+            : `Complaint submitted${resolvedWorkType ? ` (${resolvedWorkType})` : ''} with no matching worker; routed directly to Admin`,
         details: {
           roomId: room.id,
           workerId: selectedWorker?.id ?? null,
+          workType: resolvedWorkType,
           routedTo: selectedWorker ? 'WORKER' : 'ADMIN',
           hasImage: Boolean(imageMeta),
         },

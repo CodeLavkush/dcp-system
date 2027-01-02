@@ -7,7 +7,17 @@ import {
   formatWorker,
   WORKER_SAFE_SELECT,
 } from '../models/projections.js';
-import { appendHistoryEvent, updateIssueMetadata } from './issueMetadata.service.js';
+import {
+  addWorkType,
+  appendHistoryEvent,
+  deleteWorkerWorkTypes,
+  getManyWorkerWorkTypes,
+  getWorkerWorkTypes,
+  listWorkTypes,
+  removeWorkType,
+  setWorkerWorkTypes,
+  updateIssueMetadata,
+} from './issueMetadata.service.js';
 import { revokeUserSessionsBefore } from './tokenBlacklist.service.js';
 import {
   SINGLETON_ADMIN_ID,
@@ -45,8 +55,49 @@ async function validateWorkerIds(db, workerIds = []) {
 // WORKERS MANAGEMENT
 // ============================================================================
 
+export async function listAdminWorkTypes(deps = {}) {
+  const metadata = deps.metadataService || { listWorkTypes };
+  return metadata.listWorkTypes({ env: deps.env });
+}
+
+export async function createAdminWorkType(payload, deps = {}) {
+  const metadata = deps.metadataService || { addWorkType };
+  return metadata.addWorkType(payload, { env: deps.env });
+}
+
+export async function deleteAdminWorkType(workTypeId, deps = {}) {
+  const db = deps.prisma || prismaClient;
+  const metadata = deps.metadataService || {
+    removeWorkType,
+    getManyWorkerWorkTypes,
+    setWorkerWorkTypes,
+  };
+
+  const removed = await metadata.removeWorkType(workTypeId, { env: deps.env });
+
+  const workers = await db.worker.findMany({ select: { id: true } });
+  if (workers.length > 0) {
+    const workerIds = workers.map((w) => w.id);
+    const workTypeMap = await metadata.getManyWorkerWorkTypes(workerIds, {
+      env: deps.env,
+    });
+    for (const id of workerIds) {
+      const current = workTypeMap.get(id) || [];
+      const next = current.filter(
+        (wt) => wt.toLowerCase() !== removed.name.toLowerCase()
+      );
+      if (next.length !== current.length) {
+        await metadata.setWorkerWorkTypes(id, next, { env: deps.env });
+      }
+    }
+  }
+
+  return { deletedWorkTypeId: workTypeId, name: removed.name };
+}
+
 export async function listAdminWorkers(deps = {}) {
   const db = deps.prisma || prismaClient;
+  const metadata = deps.metadataService || { getManyWorkerWorkTypes };
 
   const [workers, rooms] = await Promise.all([
     db.worker.findMany({
@@ -65,6 +116,11 @@ export async function listAdminWorkers(deps = {}) {
     }),
   ]);
 
+  const workTypesMap = await metadata.getManyWorkerWorkTypes(
+    workers.map((w) => w.id),
+    { env: deps.env }
+  );
+
   return workers.map((worker) => {
     const assignedRooms = rooms
       .filter((room) => Array.isArray(room.worker_id) && room.worker_id.includes(worker.id))
@@ -77,7 +133,9 @@ export async function listAdminWorkers(deps = {}) {
       }));
 
     return {
-      ...formatWorker(worker),
+      ...formatWorker(worker, {
+        workTypes: workTypesMap.get(worker.id) || [],
+      }),
       assignedRooms,
     };
   });
@@ -85,6 +143,7 @@ export async function listAdminWorkers(deps = {}) {
 
 export async function createWorker(payload, deps = {}) {
   const db = deps.prisma || prismaClient;
+  const metadata = deps.metadataService || { setWorkerWorkTypes };
   const email = payload.email.toLowerCase().trim();
 
   const existing = await db.worker.findUnique({
@@ -111,12 +170,22 @@ export async function createWorker(payload, deps = {}) {
     select: WORKER_SAFE_SELECT,
   });
 
-  return formatWorker(worker);
+  const workTypes = await metadata.setWorkerWorkTypes(
+    worker.id,
+    payload.workTypes || [],
+    { env: deps.env }
+  );
+
+  return formatWorker(worker, { workTypes });
 }
 
 export async function updateWorker(workerId, payload, deps = {}) {
   const db = deps.prisma || prismaClient;
   const blacklist = deps.tokenBlacklist || { revokeUserSessionsBefore };
+  const metadata = deps.metadataService || {
+    getWorkerWorkTypes,
+    setWorkerWorkTypes,
+  };
 
   const existing = await db.worker.findUnique({
     where: { id: workerId },
@@ -180,7 +249,14 @@ export async function updateWorker(workerId, payload, deps = {}) {
       });
   }
 
-  return formatWorker(updated);
+  const workTypes =
+    payload.workTypes !== undefined
+      ? await metadata.setWorkerWorkTypes(workerId, payload.workTypes, {
+          env: deps.env,
+        })
+      : await metadata.getWorkerWorkTypes(workerId, { env: deps.env });
+
+  return formatWorker(updated, { workTypes });
 }
 
 export async function deleteWorker(workerId, deps = {}) {
@@ -188,6 +264,7 @@ export async function deleteWorker(workerId, deps = {}) {
   const blacklist = deps.tokenBlacklist || { revokeUserSessionsBefore };
   const metadata = deps.metadataService || {
     appendHistoryEvent,
+    deleteWorkerWorkTypes,
     updateIssueMetadata,
   };
 
@@ -266,6 +343,8 @@ export async function deleteWorker(workerId, deps = {}) {
       { env: deps.env }
     );
   }
+
+  await metadata.deleteWorkerWorkTypes(workerId, { env: deps.env });
 
   return { deletedWorkerId: workerId };
 }
