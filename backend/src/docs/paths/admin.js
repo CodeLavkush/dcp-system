@@ -106,6 +106,60 @@ export const adminPaths = {
     },
   },
 
+  // Work Types
+  '/api/v1/admin/work-types': {
+    get: {
+      tags: ['Admin - Workers'],
+      summary: 'List all configured work types (including default "Others")',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      responses: { 200: { description: 'List of work types' } },
+    },
+    post: {
+      tags: ['Admin - Workers'],
+      summary: 'Create a new work type',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['name'],
+              properties: {
+                name: { type: 'string', example: 'Lift Fixing' },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        201: { description: 'Work type created' },
+        409: { description: 'Work type already exists' },
+      },
+    },
+  },
+  '/api/v1/admin/work-types/{workTypeId}': {
+    delete: {
+      tags: ['Admin - Workers'],
+      summary: 'Delete a custom work type',
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      parameters: [
+        {
+          name: 'workTypeId',
+          in: 'path',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Work type ID',
+        },
+      ],
+      responses: {
+        200: { description: 'Work type deleted' },
+        400: { description: 'Cannot delete default "Others" work type' },
+        404: { description: 'Work type not found' },
+      },
+    },
+  },
+
   // Workers
   '/api/v1/admin/workers': {
     get: {

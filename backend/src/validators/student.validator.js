@@ -36,6 +36,7 @@ export const listRoomsQuerySchema = z.object({
 export const createIssueSchema = z.object({
   roomId: z.string().uuid('Valid roomId UUID is required'),
   workerId: z.string().uuid('Invalid workerId UUID').optional().nullable(),
+  workType: z.string().trim().min(1).max(120).optional().nullable(),
   title: z
     .string()
     .trim()

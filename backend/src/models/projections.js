@@ -77,6 +77,12 @@ export function formatStudentSummary(student, viewerRole = USER_ROLES.ADMIN) {
 export function formatWorker(worker, options = {}) {
   if (!worker) return null;
 
+  const workTypes = Array.isArray(options.workTypes)
+    ? options.workTypes
+    : Array.isArray(worker.workTypes)
+      ? worker.workTypes
+      : [];
+
   if (options.publicOnly) {
     return {
       id: worker.id,
@@ -92,6 +98,7 @@ export function formatWorker(worker, options = {}) {
     lastName: worker.last_name,
     email: worker.email,
     role: worker.role ?? null,
+    workTypes,
   };
 
   if (options.includeAuthRole) {
@@ -102,6 +109,7 @@ export function formatWorker(worker, options = {}) {
       email: worker.email,
       workerRole: worker.role ?? null,
       role: 'WORKER',
+      workTypes,
     };
   }
 
@@ -354,6 +362,7 @@ export function formatIssue(issue, metadata = null, options = {}) {
         }
       : {}),
     workflowState: metadata?.workflowState || deriveDefaultWorkflowState(issue),
+    workType: metadata?.workType ?? null,
     routedTo: issue.worker_id ? 'WORKER' : 'ADMIN',
     image: formatIssueImage(metadata?.image ?? null, options.env || env),
     ...(!isStudent ? { rejectionReason: metadata?.rejectionReason ?? null } : {}),

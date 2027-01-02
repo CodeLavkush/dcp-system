@@ -19,6 +19,18 @@ export const workerIdParamSchema = z.object({
   workerId: z.string().uuid('Invalid workerId UUID'),
 });
 
+export const workTypeIdParamSchema = z.object({
+  workTypeId: z.string().min(1, 'workTypeId is required').max(120),
+});
+
+export const createWorkTypeSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Work type name must be at least 2 characters')
+    .max(120, 'Work type name cannot exceed 120 characters'),
+});
+
 export const listAdminIssuesQuerySchema = z.object({
   status: optionalEnum(ISSUE_STATUSES),
   unassignedOnly: optionalBool(),
@@ -52,6 +64,11 @@ export const createWorkerSchema = z.object({
   email: z.string().trim().toLowerCase().email('Valid email is required').max(120),
   password: strongPasswordSchema('Password', 8),
   role: z.string().trim().min(1).max(120).optional().nullable(),
+  workTypes: z
+    .array(z.string().trim().min(1).max(120))
+    .max(50)
+    .optional()
+    .default([]),
 });
 
 export const updateWorkerSchema = z
@@ -61,6 +78,7 @@ export const updateWorkerSchema = z
     email: z.string().trim().toLowerCase().email().max(120).optional(),
     password: strongPasswordSchema('Password', 8).optional(),
     role: z.string().trim().min(1).max(120).optional().nullable(),
+    workTypes: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
   })
   .refine((obj) => Object.keys(obj).length > 0, {
     message: 'At least one field must be provided for update',

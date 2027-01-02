@@ -97,6 +97,20 @@ export const components = {
         lastName: { type: 'string', example: 'Kumar' },
         email: { type: 'string', format: 'email', example: 'ramesh@college.edu' },
         role: { type: 'string', nullable: true, example: 'ELECTRICIAN' },
+        workTypes: {
+          type: 'array',
+          items: { type: 'string' },
+          example: ['Lift Fixing', 'Projector Fixing'],
+        },
+      },
+    },
+    WorkType: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', example: 'others' },
+        name: { type: 'string', example: 'Lift Fixing' },
+        isDefault: { type: 'boolean', example: false },
+        createdAt: { type: 'string', format: 'date-time', nullable: true },
       },
     },
     AdminUser: {
@@ -170,6 +184,7 @@ export const components = {
         },
         status: { $ref: '#/components/schemas/ISSUE_STATUS' },
         workflowState: { $ref: '#/components/schemas/WORKFLOW_STATE' },
+        workType: { type: 'string', nullable: true, example: 'Lift Fixing' },
         routedTo: { type: 'string', enum: ['WORKER', 'ADMIN'], example: 'WORKER' },
         image: { $ref: '#/components/schemas/ImageReference' },
         rejectionReason: { type: 'string', nullable: true },
@@ -257,7 +272,13 @@ export const components = {
           type: 'string',
           format: 'uuid',
           nullable: true,
-          description: 'Required when room has available workers; omit when none are available.',
+          description: 'Optional legacy worker UUID; when workType is provided, backend auto-assigns a matching worker.',
+        },
+        workType: {
+          type: 'string',
+          nullable: true,
+          description: 'Work type name (e.g. "Lift Fixing") or "Others" to route directly to Admin.',
+          example: 'Lift Fixing',
         },
         title: { type: 'string', example: 'Projector not working' },
         description: {
@@ -316,6 +337,11 @@ export const components = {
           nullable: true,
           description: 'Recommended values: CLEANER, TECHNICIAN, PLUMBER, ELECTRICIAN, OTHER',
           example: 'ELECTRICIAN',
+        },
+        workTypes: {
+          type: 'array',
+          items: { type: 'string' },
+          example: ['Lift Fixing', 'Projector Fixing'],
         },
       },
     },

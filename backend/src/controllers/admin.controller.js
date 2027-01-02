@@ -72,15 +72,44 @@ export async function deleteIssue(req, res) {
   );
 }
 
+export async function listWorkTypes(req, res) {
+  const adminService = getAdminService(req);
+  const workTypes = await adminService.listAdminWorkTypes({
+    env: getRequestEnv(req, env),
+  });
+  return sendSuccess(res, 200, { workTypes }, 'Work types retrieved successfully');
+}
+
+export async function createWorkType(req, res) {
+  const adminService = getAdminService(req);
+  const workType = await adminService.createAdminWorkType(req.validated.body, {
+    env: getRequestEnv(req, env),
+  });
+  return sendSuccess(res, 201, { workType }, 'Work type created successfully');
+}
+
+export async function deleteWorkType(req, res) {
+  const adminService = getAdminService(req);
+  const result = await adminService.deleteAdminWorkType(
+    req.validated.params.workTypeId,
+    { env: getRequestEnv(req, env) }
+  );
+  return sendSuccess(res, 200, result, 'Work type deleted successfully');
+}
+
 export async function listWorkers(req, res) {
   const adminService = getAdminService(req);
-  const workers = await adminService.listAdminWorkers();
+  const workers = await adminService.listAdminWorkers({
+    env: getRequestEnv(req, env),
+  });
   return sendSuccess(res, 200, { workers }, 'Workers retrieved successfully');
 }
 
 export async function createWorker(req, res) {
   const adminService = getAdminService(req);
-  const worker = await adminService.createWorker(req.validated.body);
+  const worker = await adminService.createWorker(req.validated.body, {
+    env: getRequestEnv(req, env),
+  });
   return sendSuccess(res, 201, { worker }, 'Worker created successfully');
 }
 

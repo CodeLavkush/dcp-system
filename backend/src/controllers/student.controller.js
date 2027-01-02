@@ -8,6 +8,14 @@ function getIssueService(req) {
   return req.app?.locals?.services?.issue || defaultIssueService;
 }
 
+export async function listWorkTypes(req, res) {
+  const issueService = getIssueService(req);
+  const result = await issueService.listAvailableWorkTypes({
+    env: getRequestEnv(req, env),
+  });
+  return sendSuccess(res, 200, result, 'Work types retrieved successfully');
+}
+
 export async function listRooms(req, res) {
   const issueService = getIssueService(req);
   const query = {

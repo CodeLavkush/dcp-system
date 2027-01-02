@@ -67,6 +67,11 @@ export default function IssueCard({
             <p className="mt-0.5 break-words text-xs font-medium leading-relaxed text-[#E9D9CA]/66">
               {subtitleParts.join(' • ')}
             </p>
+            {issue.workType && (
+              <span className="mt-1.5 inline-flex items-center rounded-full border border-[#E9D9CA]/25 bg-[#4D6080]/55 px-2.5 py-0.5 text-[10px] font-bold text-[#E9D9CA]">
+                {issue.workType}
+              </span>
+            )}
           </div>
         </div>
 
