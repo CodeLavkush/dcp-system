@@ -14,6 +14,112 @@ import { useToast } from '../store/ToastContext.jsx';
 import { animateEntrance } from '../utils/animations.js';
 import { formatDurationSeconds } from '../utils/formatters.js';
 
+const MAX_DURATION_SECONDS = 315360000;
+
+const DURATION_PRESETS = [
+  { label: '1 min', days: '0', hours: '0', minutes: '1', seconds: 60 },
+  { label: '15 min', days: '0', hours: '0', minutes: '15', seconds: 900 },
+  { label: '1 hour', days: '0', hours: '1', minutes: '0', seconds: 3600 },
+  { label: '6 hours', days: '0', hours: '6', minutes: '0', seconds: 21600 },
+  { label: '12 hours', days: '0', hours: '12', minutes: '0', seconds: 43200 },
+  { label: '1 day', days: '1', hours: '0', minutes: '0', seconds: 86400 },
+  { label: '3 days', days: '3', hours: '0', minutes: '0', seconds: 259200 },
+  { label: '7 days', days: '7', hours: '0', minutes: '0', seconds: 604800 },
+];
+
+const DURATION_FIELDS = [
+  { key: 'days', id: 'esc-duration-days', label: 'Days' },
+  { key: 'hours', id: 'esc-duration-hours', label: 'Hours' },
+  { key: 'minutes', id: 'esc-duration-minutes', label: 'Minutes' },
+];
+
+function splitSecondsToDuration(totalSeconds) {
+  const num = Number(totalSeconds);
+  if (!Number.isFinite(num) || num <= 0) {
+    return {
+      days: '1',
+      hours: '0',
+      minutes: '0',
+      remainderSeconds: 0,
+    };
+  }
+
+  const total = Math.floor(num);
+  return {
+    days: String(Math.floor(total / 86400)),
+    hours: String(Math.floor((total % 86400) / 3600)),
+    minutes: String(Math.floor((total % 3600) / 60)),
+    remainderSeconds: total % 60,
+  };
+}
+
+function parseNonNegativeInt(rawValue) {
+  const trimmed = String(rawValue ?? '').trim();
+  if (trimmed === '') {
+    return { valid: true, value: 0, normalized: '0' };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, value: 0, normalized: trimmed };
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 0) {
+    return { valid: false, value: 0, normalized: trimmed };
+  }
+  return { valid: true, value: num, normalized: String(num) };
+}
+
+function computeDurationResult(form) {
+  const d = parseNonNegativeInt(form.days);
+  const h = parseNonNegativeInt(form.hours);
+  const m = parseNonNegativeInt(form.minutes);
+
+  if (!d.valid || !h.valid || !m.valid) {
+    return {
+      valid: false,
+      exceedsMax: false,
+      totalSeconds: 0,
+      error: 'Days, hours, and minutes must be whole non-negative numbers.',
+    };
+  }
+
+  const remainder = Number.isFinite(form.remainderSeconds)
+    ? Math.max(0, Math.floor(form.remainderSeconds))
+    : 0;
+  const totalSeconds =
+    d.value * 86400 + h.value * 3600 + m.value * 60 + remainder;
+
+  if (!Number.isFinite(totalSeconds) || totalSeconds > MAX_DURATION_SECONDS) {
+    return {
+      valid: false,
+      exceedsMax: true,
+      totalSeconds,
+      error: 'Escalation duration cannot exceed 3650 days (10 years).',
+    };
+  }
+
+  if (totalSeconds < 1) {
+    return {
+      valid: false,
+      exceedsMax: false,
+      totalSeconds: 0,
+      error: 'Please set an escalation duration of at least 1 minute.',
+    };
+  }
+
+  return {
+    valid: true,
+    exceedsMax: false,
+    totalSeconds,
+    error: null,
+  };
+}
+
+function blockInvalidNumberKeys(e) {
+  if (['e', 'E', '+', '-', '.', ','].includes(e.key)) {
+    e.preventDefault();
+  }
+}
+
 export default function AdminEscalationPage() {
   const { toast } = useToast();
   const pageRef = useRef(null);
@@ -22,33 +128,38 @@ export default function AdminEscalationPage() {
   const [escForm, setEscForm] = useState({
     middleLevel: '',
     topLevel: '',
-    issueDuration: '86400',
+    days: '1',
+    hours: '0',
+    minutes: '0',
+    remainderSeconds: 0,
   });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+
+  const applyLoadedConfig = useCallback((data) => {
+    if (data.config) {
+      setEscConfigured(true);
+      setEscForm({
+        middleLevel: data.config.middleLevel || '',
+        topLevel: data.config.topLevel || '',
+        ...splitSecondsToDuration(data.config.issueDuration),
+      });
+    } else {
+      setEscConfigured(false);
+    }
+  }, []);
 
   const loadEscalationConfig = useCallback(async () => {
     setLoading(true);
     try {
       const data = await adminApi.getEscalationConfig();
-      if (data.config) {
-        setEscConfigured(true);
-        setEscForm({
-          middleLevel: data.config.middleLevel || '',
-          topLevel: data.config.topLevel || '',
-          issueDuration: data.config.issueDuration
-            ? String(data.config.issueDuration)
-            : '86400',
-        });
-      } else {
-        setEscConfigured(false);
-      }
+      applyLoadedConfig(data);
     } catch (err) {
       toast.apiError(err, 'Failed to load escalation configuration');
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [applyLoadedConfig, toast]);
 
   useEffect(() => {
     const ctx = gsap.context(() => {
@@ -63,18 +174,7 @@ export default function AdminEscalationPage() {
       .getEscalationConfig()
       .then((data) => {
         if (!active) return;
-        if (data.config) {
-          setEscConfigured(true);
-          setEscForm({
-            middleLevel: data.config.middleLevel || '',
-            topLevel: data.config.topLevel || '',
-            issueDuration: data.config.issueDuration
-              ? String(data.config.issueDuration)
-              : '86400',
-          });
-        } else {
-          setEscConfigured(false);
-        }
+        applyLoadedConfig(data);
       })
       .catch((err) => {
         if (active) {
@@ -88,16 +188,67 @@ export default function AdminEscalationPage() {
     return () => {
       active = false;
     };
-  }, [toast]);
+  }, [applyLoadedConfig, toast]);
+
+  const durationResult = computeDurationResult(escForm);
+  const formattedPreview = durationResult.valid
+    ? formatDurationSeconds(durationResult.totalSeconds)
+    : durationResult.exceedsMax
+      ? 'Exceeds max'
+      : 'Not set';
+  const formattedTopPreview = durationResult.valid
+    ? formatDurationSeconds(durationResult.totalSeconds * 2)
+    : formattedPreview;
+
+  const handleDurationFieldChange = (fieldKey, value) => {
+    setEscForm((prev) => ({
+      ...prev,
+      [fieldKey]: value,
+      remainderSeconds: 0,
+    }));
+  };
+
+  const handleDurationFieldBlur = (fieldKey) => {
+    setEscForm((prev) => {
+      const parsed = parseNonNegativeInt(prev[fieldKey]);
+      if (!parsed.valid) return prev;
+      return {
+        ...prev,
+        [fieldKey]: parsed.normalized,
+      };
+    });
+  };
+
+  const handleSelectPreset = (preset) => {
+    setEscForm((prev) => ({
+      ...prev,
+      days: preset.days,
+      hours: preset.hours,
+      minutes: preset.minutes,
+      remainderSeconds: 0,
+    }));
+  };
 
   const handleSaveEscalationConfig = async (e) => {
     e.preventDefault();
+    if (!durationResult.valid) {
+      toast.error(durationResult.error);
+      return;
+    }
+
+    setEscForm((prev) => ({
+      ...prev,
+      days: parseNonNegativeInt(prev.days).normalized,
+      hours: parseNonNegativeInt(prev.hours).normalized,
+      minutes: parseNonNegativeInt(prev.minutes).normalized,
+    }));
+
     setBusy(true);
     try {
       await adminApi.upsertEscalationConfig({
         middleLevel: escForm.middleLevel.trim(),
         topLevel: escForm.topLevel.trim(),
-        issueDuration: Number(escForm.issueDuration),
+        issueDuration: durationResult.totalSeconds,
       });
       setEscConfigured(true);
       toast.success('Escalation configuration saved.');
@@ -154,8 +305,7 @@ export default function AdminEscalationPage() {
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#4D6080]">
               <FontAwesomeIcon icon={faClock} />
               <span>
-                {escConfigured ? 'Saved:' : 'Draft:'}{' '}
-                {formatDurationSeconds(escForm.issueDuration)}
+                {escConfigured ? 'Saved:' : 'Draft:'} {formattedPreview}
               </span>
             </span>
           </div>
@@ -206,38 +356,66 @@ export default function AdminEscalationPage() {
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="esc-duration"
-                className="mb-1 block text-xs font-bold text-[#26344B]"
+            <div role="group" aria-labelledby="esc-duration-label">
+              <span
+                id="esc-duration-label"
+                className="mb-1.5 block text-xs font-bold text-[#26344B]"
               >
-                Escalation Duration (seconds) *
-              </label>
-              <input
-                id="esc-duration"
-                type="number"
-                required
-                min={1}
-                value={escForm.issueDuration}
-                onChange={(e) =>
-                  setEscForm({ ...escForm, issueDuration: e.target.value })
-                }
-                className="dcp-input-on-sand"
-              />
+                Escalation Duration (Days / Hours / Minutes) *
+              </span>
+
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                {DURATION_FIELDS.map((field) => (
+                  <div key={field.key} className="min-w-0">
+                    <label
+                      htmlFor={field.id}
+                      className="mb-1 block text-[11px] font-bold text-[#4D6080]"
+                    >
+                      {field.label}
+                    </label>
+                    <input
+                      id={field.id}
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      value={escForm[field.key]}
+                      onKeyDown={blockInvalidNumberKeys}
+                      onChange={(e) =>
+                        handleDurationFieldChange(field.key, e.target.value)
+                      }
+                      onBlur={() => handleDurationFieldBlur(field.key)}
+                      placeholder="0"
+                      className="dcp-input-on-sand"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {!durationResult.valid ? (
+                <p className="mt-2 text-[11px] font-bold text-[#9A3412]">
+                  {durationResult.error}
+                </p>
+              ) : (
+                <p className="mt-2 text-[11px] font-semibold text-[#4D6080]">
+                  Each stage: <strong className="text-[#1F2A3C]">{formattedPreview}</strong>
+                  {' • '}Top-level:{' '}
+                  <strong className="text-[#1F2A3C]">{formattedTopPreview}</strong>
+                  {escForm.remainderSeconds > 0
+                    ? ` (includes +${escForm.remainderSeconds}s saved remainder)`
+                    : ''}
+                </p>
+              )}
+
               <div className="mt-2.5 flex flex-wrap gap-2">
-                {[
-                  { label: '1 min', val: '60' },
-                  { label: '1 hour', val: '3600' },
-                  { label: '24 hours', val: '86400' },
-                ].map((preset) => (
+                {DURATION_PRESETS.map((preset) => (
                   <button
-                    key={preset.val}
+                    key={preset.label}
                     type="button"
-                    onClick={() =>
-                      setEscForm({ ...escForm, issueDuration: preset.val })
-                    }
-                    className={`rounded-full px-3.5 py-1 text-xs font-bold transition ${
-                      String(escForm.issueDuration) === preset.val
+                    onClick={() => handleSelectPreset(preset)}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                      durationResult.valid &&
+                      durationResult.totalSeconds === preset.seconds
                         ? 'bg-[#4D6080] text-[#E9D9CA]'
                         : 'bg-white/60 text-[#26344B] hover:bg-white'
                     }`}
@@ -292,7 +470,7 @@ export default function AdminEscalationPage() {
 
           <DottedProgressBar
             label={escForm.middleLevel || 'Stage 1: Middle Level'}
-            valueLabel={formatDurationSeconds(escForm.issueDuration)}
+            valueLabel={formattedPreview}
             percent={58}
             color="sand"
             avatar={
@@ -307,9 +485,7 @@ export default function AdminEscalationPage() {
 
           <DottedProgressBar
             label={escForm.topLevel || 'Stage 2: Top Level'}
-            valueLabel={formatDurationSeconds(
-              Number(escForm.issueDuration || 0) * 2
-            )}
+            valueLabel={formattedTopPreview}
             percent={96}
             color="flame"
             avatar={
